@@ -119,9 +119,13 @@ test('native capture exports preserve the renderer-facing API shape', () => {
   }
 
   assert.ok(nativeAddon.windowsMedia)
-  for (const method of ['getSupport', 'getSpotifyPlaybackState', 'sendSpotifyControl']) {
+  for (const method of ['getSupport', 'getSpotifyPlaybackState', 'sendSpotifyControl',
+    'getTidalPlaybackState', 'sendTidalControl', 'getGenericPlaybackState', 'sendGenericControl']) {
     assert.equal(typeof nativeAddon.windowsMedia[method], 'function')
   }
+  // An unknown token must never dispatch to whichever app currently owns media controls.
+  assert.throws(() => nativeAddon.windowsMedia.sendGenericControl('unknown-session', 'pause'))
+  if (process.platform !== 'win32') assert.equal(nativeAddon.windowsMedia.getGenericPlaybackState(), null)
 })
 
 test('spectrum channel-max dBFS is calibrated for bin-centered amplitudes', () => {

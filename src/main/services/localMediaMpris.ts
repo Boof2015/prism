@@ -44,6 +44,15 @@ export function extractGdbusInt64Variant(output: string, key: string): number {
   return Math.max(0, numeric)
 }
 
+export function extractGdbusBooleanVariant(output: string, key: string): boolean {
+  return new RegExp(`'${escapeRegexLiteral(key)}': <(?:@b )?true>`).test(output)
+}
+
+export function buildLinuxNameOwnerArgs(busName: string): string[] {
+  return ['call', '--session', '--dest', SESSION_DBUS_INTERFACE,
+    '--object-path', SESSION_DBUS_OBJECT_PATH, '--method', `${SESSION_DBUS_INTERFACE}.GetNameOwner`, busName]
+}
+
 export function extractGdbusStringArrayVariant(output: string, key: string): string[] {
   const match = output.match(new RegExp(`'${escapeRegexLiteral(key)}': <(?:@as )?\\[([\\s\\S]*?)\\]>`))
   if (!match?.[1]) {

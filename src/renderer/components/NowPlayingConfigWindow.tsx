@@ -146,6 +146,10 @@ function getProviderMetaText(
     return 'Local API · Paste base URL and token'
   }
 
+  if (provider.providerId === 'generic' && provider.sourceApp) {
+    return `${provider.sourceApp.name} · ${provider.snapshot?.playbackState === 'playing' ? 'Playing now' : 'Ready'}`
+  }
+
   if (definition.authMode === 'local') {
     const integrationLabel = getLocalIntegrationLabel(platform, provider.providerId)
     switch (provider.connectionState) {
@@ -203,6 +207,7 @@ function getProviderBrandColor(providerId: NowPlayingProviderId): string {
       return '#0097ff'
     case 'spotify':
       return '#1ed760'
+    case 'generic':
     case 'tidal':
       return '#f4f6f8'
   }
@@ -216,6 +221,8 @@ function ProviderIcon({ providerId }: { providerId: NowPlayingProviderId }): JSX
       return <SpotifyIcon />
     case 'tidal':
       return <TidalIcon />
+    case 'generic':
+      return <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="m6.5 5.5 4 2.5-4 2.5Z" fill="currentColor" /></svg>
   }
 }
 
@@ -401,7 +408,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
           <div className="now-playing-config__stack">
             <div className="now-playing-config__intro">
               {nowPlayingState.onboardingRequired
-                ? 'Connect Astra or use local Spotify or TIDAL playback. Drag providers to set their priority.'
+                ? 'Connect Astra or use Spotify, TIDAL, or Other players. Drag providers to set their priority.'
                 : 'The highest configured provider that starts playing takes over immediately.'}
             </div>
 

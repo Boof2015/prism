@@ -54,6 +54,7 @@ import { NowPlayingManager } from './services/nowPlayingManager'
 import { bindNowPlayingWindowConsumer } from './services/nowPlayingWindowConsumer'
 import { AstraIntegrationService } from './services/astraIntegration'
 import { TidalProvider } from './services/tidalProvider'
+import { GenericMediaProvider } from './services/genericMediaProvider'
 import { MacSpotifyProvider } from './services/macSpotifyProvider'
 import { SecretVault } from './services/secretVault'
 import { checkForUpdates, resolveSafeReleaseUrl } from './services/updates'
@@ -1008,6 +1009,7 @@ function getNowPlayingManager(): NowPlayingManager {
         new MacSpotifyProvider({
           windowsMediaApi: getNativeWindowsMediaApi(),
         }),
+        new GenericMediaProvider({ windowsMediaApi: getNativeWindowsMediaApi() }),
         new TidalProvider({
           windowsMediaApi: getNativeWindowsMediaApi(),
         }),
@@ -2511,7 +2513,7 @@ function setupIPC(): void {
   })
 
   ipcMain.handle('now-playing:save-provider-config', async (_event, providerId: string, rawConfig: unknown) => {
-    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal') {
+    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal' && providerId !== 'generic') {
       throw new Error('Invalid now-playing provider.')
     }
     return getNowPlayingManager().saveProviderConfig(providerId, rawConfig)
@@ -2522,7 +2524,7 @@ function setupIPC(): void {
   })
 
   ipcMain.handle('now-playing:retry-provider', async (_event, providerId: string) => {
-    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal') {
+    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal' && providerId !== 'generic') {
       throw new Error('Invalid now-playing provider.')
     }
     return getNowPlayingManager().retryProvider(providerId)

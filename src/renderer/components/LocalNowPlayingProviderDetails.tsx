@@ -15,7 +15,9 @@ export function LocalNowPlayingProviderDetails({ providerId, provider, platform,
   return (
     <div className="now-playing-config__provider-body">
       <div className="now-playing-config__provider-body-copy">{definition.description}</div>
-      <div className="settings-info-text">{getLocalProviderCopy(platform, providerId)}</div>
+      {providerId !== 'generic' && (
+        <div className="settings-info-text">{getLocalProviderCopy(platform, providerId)}</div>
+      )}
       <div className="settings-inline-actions now-playing-config__provider-actions">
         <button
           type="button"

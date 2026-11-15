@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import {
   NOW_PLAYING_PROVIDER_DEFINITIONS,
   NOW_PLAYING_PROVIDER_IDS,
+  supportsNowPlayingCommand,
   type NowPlayingControlCommand,
   type NowPlayingProviderConfigMap,
   type NowPlayingProviderId,
@@ -22,6 +23,7 @@ type ProviderServiceMap = Partial<{
   astra: NowPlayingProviderService<'astra'>
   spotify: NowPlayingProviderService<'spotify'>
   tidal: NowPlayingProviderService<'tidal'>
+  generic: NowPlayingProviderService<'generic'>
 }>
 
 interface NowPlayingLocalState {
@@ -42,6 +44,8 @@ function cloneProviderState(state: NowPlayingProviderState): NowPlayingProviderS
   return {
     ...state,
     snapshot: cloneSnapshot(state.snapshot),
+    ...(state.sourceApp !== undefined ? { sourceApp: state.sourceApp ? { ...state.sourceApp } : null } : {}),
+    ...(state.supportedControls ? { supportedControls: [...state.supportedControls] } : {}),
   }
 }
 
@@ -52,6 +56,7 @@ function cloneNowPlayingState(state: NowPlayingState): NowPlayingState {
       astra: { ...state.configs.astra },
       spotify: {},
       tidal: {},
+      generic: {},
     },
     providers: NOW_PLAYING_PROVIDER_IDS.reduce((acc, providerId) => {
       acc[providerId] = cloneProviderState(state.providers[providerId])
@@ -126,6 +131,8 @@ export class NowPlayingManager {
         acc.spotify = providerService as NowPlayingProviderService<'spotify'>
       } else if (providerService.providerId === 'tidal') {
         acc.tidal = providerService as NowPlayingProviderService<'tidal'>
+      } else if (providerService.providerId === 'generic') {
+        acc.generic = providerService as NowPlayingProviderService<'generic'>
       }
       providerService.subscribe(() => {
         if (!this.initialized) {
@@ -222,7 +229,7 @@ export class NowPlayingManager {
       throw new Error(`${NOW_PLAYING_PROVIDER_DEFINITIONS[activeProviderId].label} controls are not available yet.`)
     }
 
-    if (!providerService.getProviderState().supportsTransportControls) {
+    if (!supportsNowPlayingCommand(providerService.getProviderState(), command)) {
       throw new Error(`${NOW_PLAYING_PROVIDER_DEFINITIONS[activeProviderId].label} controls are unavailable on this platform.`)
     }
     await providerService.sendControl(command)
@@ -237,6 +244,7 @@ export class NowPlayingManager {
       },
       spotify: this.providerServices.spotify?.getPublicConfig() ?? {},
       tidal: this.providerServices.tidal?.getPublicConfig() ?? {},
+      generic: this.providerServices.generic?.getPublicConfig() ?? {},
     }
     const providers: NowPlayingProviderStateMap = {
       astra: this.providerServices.astra?.getProviderState() ?? {
@@ -260,6 +268,7 @@ export class NowPlayingManager {
         supportsTransportControls: true,
       },
       tidal: this.providerServices.tidal?.getProviderState() ?? createUnavailableProviderState('tidal'),
+      generic: this.providerServices.generic?.getProviderState() ?? createUnavailableProviderState('generic'),
     }
 
     const hasConfiguredProvider = this.providerPriority.some((providerId) => {

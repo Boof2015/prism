@@ -11,6 +11,7 @@ const testScripts = [
   'test:daw-bridge',
   'test:spotify-provider',
   'test:tidal-provider',
+  'test:generic-provider',
   'test:now-playing',
   'test:now-playing-ui',
   'test:profiles',

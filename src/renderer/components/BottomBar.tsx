@@ -477,7 +477,7 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
           ? 'Error'
           : 'Idle'
   const nowPlayingSummary = nowPlayingState.onboardingRequired
-    ? 'Set up Astra to enable live track data.'
+    ? 'Connect Astra or use local playback through Spotify, TIDAL, or Other players.'
     : `Priority: ${nowPlayingState.providerPriority
       .map((providerId) => nowPlayingState.definitions[providerId].label)
       .join(' → ')}`

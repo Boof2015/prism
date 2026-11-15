@@ -23,6 +23,7 @@
     "test:capture-channel-selection-native": "node --test test/capture-channel-selection-native.test.mjs",
     "test:daw-bridge": "node scripts/run-daw-bridge-tests.mjs",
     "test:spotify-provider": "node scripts/run-mac-spotify-provider-tests.mjs",
+    "test:generic-provider": "node scripts/run-generic-media-provider-tests.mjs",
     "test:tidal-provider": "node scripts/run-tidal-provider-tests.mjs",
     "test:now-playing-ui": "node scripts/run-now-playing-ui-tests.mjs",
     "test:now-playing": "node scripts/run-now-playing-manager-tests.mjs",
