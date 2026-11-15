@@ -60,6 +60,17 @@ interface PersistedAstraConfig {
   token: string
 }
 
+interface AstraConnection {
+  config: PersistedAstraConfig
+  controller: AbortController
+  version: 'v1' | 'v2' | null
+  supportsTransportControls: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function cloneTrackSnapshot(track: AstraTrackSnapshot | null): AstraTrackSnapshot | null {
   if (!track) return null
   return { ...track }
@@ -121,7 +132,17 @@ function normalizeBaseUrl(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_ASTRA_BASE_URL
   const trimmed = value.trim()
   if (!trimmed) return DEFAULT_ASTRA_BASE_URL
-  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return trimmed
+    url.pathname = url.pathname.replace(/\/v[12](?:\/.*)?$/, '').replace(/\/+$/, '')
+    url.search = ''
+    url.hash = ''
+    return url.toString().replace(/\/+$/, '')
+  } catch {
+    // Keep invalid input visible so connecting can report it instead of using another server.
+    return trimmed
+  }
 }
 
 export function normalizeAstraIntegrationConfig(raw: unknown): AstraIntegrationConfig {
@@ -225,6 +246,55 @@ function normalizeRemoteSnapshot(raw: unknown, now: () => number): RemoteNowPlay
   }
 }
 
+function normalizeV2Snapshot(raw: unknown, now: () => number): RemoteNowPlayingSnapshot {
+  if (!isRecord(raw) || !isPlaybackState(raw.state)
+    || typeof raw.positionSeconds !== 'number' || !Number.isFinite(raw.positionSeconds)
+    || typeof raw.durationSeconds !== 'number' || !Number.isFinite(raw.durationSeconds)
+    || typeof raw.queueCount !== 'number' || !Number.isFinite(raw.queueCount)
+    || (raw.currentTrack !== null && !isRecord(raw.currentTrack))) {
+    throw new Error('Astra returned an invalid v2 playback response.')
+  }
+
+  const track = raw.currentTrack
+  let currentTrack: RemoteTrackSnapshot | null = null
+  if (isRecord(track)) {
+    const title = toSafeString(track.title).trim()
+    const artist = toSafeString(track.artist).trim()
+    const album = toSafeString(track.album).trim()
+    currentTrack = {
+      id: toOptionalString(track.ref)
+        ?? `transient:${JSON.stringify([title, artist, album, toSafeNumber(track.durationSeconds)])}`,
+      title,
+      artist,
+      album,
+      isFavorite: Boolean(track.favorite),
+      artworkUrl: toOptionalString(track.artworkUrl),
+    }
+  }
+
+  return {
+    playbackState: raw.state,
+    currentTime: toSafeNumber(raw.positionSeconds),
+    duration: toSafeNumber(raw.durationSeconds),
+    queueLength: Math.floor(toSafeNumber(raw.queueCount)),
+    outputDeviceLabel: toOptionalString(raw.outputDeviceLabel),
+    visualizerLineColor: '#38bdf8',
+    currentTrack,
+    updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now(),
+  }
+}
+
+function readV2ControlSupport(raw: unknown): boolean {
+  if (!isRecord(raw) || typeof raw.apiVersion !== 'string' || !/^2(?:\.|$)/.test(raw.apiVersion)
+    || !Array.isArray(raw.grantedScopes) || !raw.grantedScopes.every((scope) => typeof scope === 'string')) {
+    throw new Error('Astra returned an invalid v2 capabilities response.')
+  }
+  if (!raw.grantedScopes.includes('observe')) {
+    throw new Error('The Astra API token does not have permission to observe playback.')
+  }
+  return raw.grantedScopes.includes('playback-control')
+}
+
 function toRendererSnapshot(
   snapshot: RemoteNowPlayingSnapshot,
   artworkDataUrl: string | null,
@@ -255,13 +325,14 @@ async function readResponseError(response: Response): Promise<string> {
   try {
     const contentType = response.headers.get('content-type') ?? ''
     if (contentType.includes('application/json')) {
-      const parsed = await response.json() as { error?: unknown }
-      const errorMessage = toOptionalString(parsed.error)
+      const parsed: unknown = await response.json()
+      const error = isRecord(parsed) ? parsed.error : null
+      const errorMessage = toOptionalString(isRecord(error) ? error.message : error)
       if (errorMessage) return errorMessage
+    } else {
+      const text = (await response.text()).trim()
+      if (text) return text
     }
-
-    const text = (await response.text()).trim()
-    if (text) return text
   } catch {
     // Ignore parse failures.
   }
@@ -293,7 +364,7 @@ export class AstraIntegrationService {
   private currentArtworkKey: string | null = null
   private currentArtworkDataUrl: string | null = null
   private failedArtworkKey: string | null = null
-  private streamAbortController: AbortController | null = null
+  private connection: AstraConnection | null = null
   private reconnectTimer: TimerHandle | null = null
   private reconnectAttempt = 0
   private initialized = false
@@ -330,7 +401,7 @@ export class AstraIntegrationService {
   async dispose(): Promise<void> {
     this.disposed = true
     this.cancelReconnect()
-    this.abortStream()
+    this.abortConnection()
   }
 
   subscribe(listener: (state: AstraIntegrationState) => void): () => void {
@@ -358,7 +429,7 @@ export class AstraIntegrationService {
       snapshot: cloneSnapshot(this.state.snapshot),
       isConfigured: this.state.config.hasToken,
       available: true,
-      supportsTransportControls: true,
+      supportsTransportControls: this.connection?.supportsTransportControls ?? false,
     }
   }
 
@@ -385,6 +456,12 @@ export class AstraIntegrationService {
     const configMutation = normalizeAstraIntegrationConfigMutation(rawConfig)
     let secretError: Error | null = null
 
+    this.cancelReconnect()
+    this.abortConnection()
+    this.remoteSnapshot = null
+    this.currentArtworkKey = null
+    this.currentArtworkDataUrl = null
+    this.failedArtworkKey = null
     this.config = {
       ...this.config,
       baseUrl: configMutation.baseUrl,
@@ -452,31 +529,34 @@ export class AstraIntegrationService {
       throw new Error(errorMessage)
     }
 
-    const response = await this.fetchImpl(this.buildEndpoint('/v1/control'), {
-      method: 'POST',
-      headers: this.buildAuthHeaders({
-        'Content-Type': 'application/json; charset=utf-8',
-      }),
-      body: JSON.stringify({ command }),
-    }).catch((error: unknown) => {
-      throw new Error(getErrorMessage(error, 'Prism could not reach Astra.'))
-    })
-
-    if (!response.ok) {
-      const errorMessage = await readResponseError(response)
-      this.state = {
-        ...this.state,
-        lastControlError: errorMessage,
+    const connection = this.connection
+    try {
+      if (!connection?.version || !this.isCurrentConnection(connection)) {
+        throw new Error('Prism is not connected to Astra yet.')
       }
+      if (!connection.supportsTransportControls) {
+        throw new Error('Enable playback controls in Astra’s Local API settings to use transport controls.')
+      }
+      const v2 = connection.version === 'v2'
+      const response = await this.fetchImpl(this.buildEndpoint(connection, v2 ? '/v2/playback/actions' : '/v1/control'), {
+        method: 'POST',
+        headers: this.buildAuthHeaders(connection, {
+          'Content-Type': 'application/json; charset=utf-8',
+        }),
+        body: JSON.stringify(v2 ? { action: command } : { command }),
+        signal: connection.controller.signal,
+      })
+      if (!response.ok) throw new Error(await readResponseError(response))
+      if (!this.isCurrentConnection(connection)) return
+      this.state = { ...this.state, lastControlError: null }
       this.emitState()
-      throw new Error(errorMessage)
+    } catch (error) {
+      if (connection && !this.isCurrentConnection(connection)) return
+      const message = getErrorMessage(error, 'Prism could not reach Astra.')
+      this.state = { ...this.state, lastControlError: message }
+      this.emitState()
+      throw new Error(message)
     }
-
-    this.state = {
-      ...this.state,
-      lastControlError: null,
-    }
-    this.emitState()
   }
 
   private emitState(): void {
@@ -488,7 +568,7 @@ export class AstraIntegrationService {
 
   private async restartConnection(): Promise<void> {
     this.cancelReconnect()
-    this.abortStream()
+    this.abortConnection()
 
     if (!this.isScopeActive() || this.disposed) {
       this.remoteSnapshot = null
@@ -520,27 +600,30 @@ export class AstraIntegrationService {
       ...this.state,
       connectionState: 'connecting',
       lastError: null,
+      lastControlError: null,
       snapshot: null,
     }
+    this.remoteSnapshot = null
     this.failedArtworkKey = null
     this.emitState()
 
+    const connection: AstraConnection = {
+      config: { ...this.config },
+      controller: new AbortController(),
+      version: null,
+      supportsTransportControls: false,
+    }
+    this.connection = connection
     try {
-      await this.fetchNowPlaying()
+      await this.detectProtocol(connection)
+      if (!this.isCurrentConnection(connection)) return
+      await this.fetchNowPlaying(connection)
+      if (!this.isCurrentConnection(connection)) return
+      void this.openEventStream(connection)
     } catch (error) {
-      this.state = {
-        ...this.state,
-        connectionState: 'error',
-        lastError: getErrorMessage(error, 'Prism could not read Astra now-playing state.'),
-      }
-      this.emitState()
+      if (!this.isCurrentConnection(connection)) return
+      this.scheduleReconnect(getErrorMessage(error, 'Prism could not read Astra now-playing state.'))
     }
-
-    if (!this.isScopeActive() || this.disposed) {
-      return
-    }
-
-    void this.openEventStream()
   }
 
   private scheduleReconnect(message: string): void {
@@ -548,6 +631,7 @@ export class AstraIntegrationService {
       return
     }
 
+    this.abortConnection()
     this.state = {
       ...this.state,
       connectionState: 'error',
@@ -570,16 +654,49 @@ export class AstraIntegrationService {
     this.reconnectTimer = null
   }
 
-  private abortStream(): void {
-    if (this.streamAbortController) {
-      this.streamAbortController.abort()
-      this.streamAbortController = null
-    }
+  private abortConnection(): void {
+    const connection = this.connection
+    this.connection = null
+    connection?.controller.abort()
   }
 
-  private async fetchNowPlaying(): Promise<void> {
-    const response = await this.fetchImpl(this.buildEndpoint('/v1/now-playing'), {
-      headers: this.buildAuthHeaders(),
+  private isCurrentConnection(connection: AstraConnection): boolean {
+    return this.connection === connection && !connection.controller.signal.aborted
+      && this.isScopeActive() && !this.disposed
+  }
+
+  private async detectProtocol(connection: AstraConnection): Promise<void> {
+    let url: URL
+    try {
+      url = new URL(connection.config.baseUrl)
+    } catch {
+      throw new Error('Enter a valid Astra HTTP or HTTPS API URL.')
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new Error('Enter a valid Astra HTTP or HTTPS API URL.')
+    }
+    const response = await this.fetchImpl(this.buildEndpoint(connection, '/v2/capabilities'), {
+      headers: this.buildAuthHeaders(connection),
+      signal: connection.controller.signal,
+    })
+    if (!this.isCurrentConnection(connection)) return
+    if (response.status === 404) {
+      connection.version = 'v1'
+      connection.supportsTransportControls = true
+      await response.body?.cancel()
+      return
+    }
+    if (!response.ok) throw new Error(await readResponseError(response))
+    const payload: unknown = await response.json().catch(() => null)
+    if (!this.isCurrentConnection(connection)) return
+    connection.supportsTransportControls = readV2ControlSupport(payload)
+    connection.version = 'v2'
+  }
+
+  private async fetchNowPlaying(connection: AstraConnection): Promise<void> {
+    const response = await this.fetchImpl(this.buildEndpoint(connection, connection.version === 'v2' ? '/v2/playback' : '/v1/now-playing'), {
+      headers: this.buildAuthHeaders(connection),
+      signal: connection.controller.signal,
     }).catch((error: unknown) => {
       throw new Error(getErrorMessage(error, 'Prism could not reach Astra.'))
     })
@@ -589,30 +706,33 @@ export class AstraIntegrationService {
     }
 
     const payload = await response.json().catch(() => null)
-    const snapshot = normalizeRemoteSnapshot(payload, this.now)
+    if (!this.isCurrentConnection(connection)) return
+    const snapshot = connection.version === 'v2'
+      ? normalizeV2Snapshot(payload, this.now)
+      : normalizeRemoteSnapshot(payload, this.now)
     this.applyRemoteSnapshot(snapshot)
-    await this.refreshArtwork(snapshot.currentTrack?.id ?? null, snapshot.currentTrack?.artworkUrl ?? null)
+    await this.refreshArtwork(connection, snapshot.currentTrack?.id ?? null, snapshot.currentTrack?.artworkUrl ?? null)
   }
 
-  private async openEventStream(): Promise<void> {
-    this.abortStream()
-
-    const controller = new AbortController()
-    this.streamAbortController = controller
-
+  private async openEventStream(connection: AstraConnection): Promise<void> {
     try {
-      const response = await this.fetchImpl(this.buildEndpoint('/v1/events'), {
-        headers: this.buildAuthHeaders({
+      const path = connection.version === 'v2' ? '/v2/events?topics=playback&positionIntervalMs=1000' : '/v1/events'
+      const response = await this.fetchImpl(this.buildEndpoint(connection, path), {
+        headers: this.buildAuthHeaders(connection, {
           Accept: 'text/event-stream',
         }),
-        signal: controller.signal,
+        signal: connection.controller.signal,
       })
+      if (!this.isCurrentConnection(connection)) {
+        await response.body?.cancel()
+        return
+      }
 
       if (!response.ok) {
         throw new Error(await readResponseError(response))
       }
 
-      if (!response.body) {
+      if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
         throw new Error('Astra did not return an event stream.')
       }
 
@@ -624,13 +744,13 @@ export class AstraIntegrationService {
       }
       this.emitState()
 
-      await this.readEventStream(response.body, controller.signal)
+      await this.readEventStream(response.body, connection)
 
-      if (!controller.signal.aborted && this.isScopeActive() && !this.disposed) {
+      if (this.isCurrentConnection(connection)) {
         this.scheduleReconnect('The Astra event stream closed unexpectedly.')
       }
     } catch (error) {
-      if (controller.signal.aborted || this.disposed) {
+      if (!this.isCurrentConnection(connection)) {
         return
       }
 
@@ -640,16 +760,19 @@ export class AstraIntegrationService {
 
   private async readEventStream(
     stream: ReadableStream<Uint8Array>,
-    signal: AbortSignal,
+    connection: AstraConnection,
   ): Promise<void> {
     const reader = stream.getReader()
+    const signal = connection.controller.signal
+    const cancelReader = (): void => { void reader.cancel().catch(() => undefined) }
+    signal.addEventListener('abort', cancelReader, { once: true })
     const decoder = new TextDecoder()
     let buffer = ''
     let eventName = 'message'
     let dataLines: string[] = []
 
     const flushEvent = async (): Promise<void> => {
-      if (dataLines.length === 0) {
+      if (!this.isCurrentConnection(connection) || dataLines.length === 0) {
         eventName = 'message'
         return
       }
@@ -659,53 +782,67 @@ export class AstraIntegrationService {
       eventName = 'message'
       dataLines = []
 
-      if (nextEvent === 'now-playing') {
+      const playbackEvent = connection.version === 'v2' ? 'playback' : 'now-playing'
+      if (nextEvent === playbackEvent || (connection.version === 'v2' && nextEvent === 'capabilities')) {
         let parsed: unknown = null
         try {
           parsed = JSON.parse(payload)
         } catch {
+          if (connection.version === 'v2') throw new Error('Astra returned an invalid v2 event.')
           return
         }
 
-        const snapshot = normalizeRemoteSnapshot(parsed, this.now)
+        if (nextEvent === 'capabilities') {
+          connection.supportsTransportControls = readV2ControlSupport(parsed)
+          this.emitState()
+          return
+        }
+        const snapshot = connection.version === 'v2'
+          ? normalizeV2Snapshot(parsed, this.now)
+          : normalizeRemoteSnapshot(parsed, this.now)
         this.applyRemoteSnapshot(snapshot)
-        await this.refreshArtwork(snapshot.currentTrack?.id ?? null, snapshot.currentTrack?.artworkUrl ?? null)
+        await this.refreshArtwork(connection, snapshot.currentTrack?.id ?? null, snapshot.currentTrack?.artworkUrl ?? null)
       }
     }
 
-    while (!signal.aborted) {
-      const { value, done } = await reader.read()
-      if (done) break
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read()
+        if (done) break
 
-      buffer += decoder.decode(value, { stream: true })
-      let newlineIndex = buffer.indexOf('\n')
-      while (newlineIndex !== -1) {
-        const line = buffer.slice(0, newlineIndex).replace(/\r$/, '')
-        buffer = buffer.slice(newlineIndex + 1)
+        buffer += decoder.decode(value, { stream: true })
+        let newlineIndex = buffer.indexOf('\n')
+        while (newlineIndex !== -1) {
+          const line = buffer.slice(0, newlineIndex).replace(/\r$/, '')
+          buffer = buffer.slice(newlineIndex + 1)
 
-        if (line === '') {
-          await flushEvent()
-        } else if (line.startsWith(':')) {
-          // Ignore SSE comments.
-        } else if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim() || 'message'
-        } else if (line.startsWith('data:')) {
+          if (line === '') {
+            await flushEvent()
+          } else if (line.startsWith(':')) {
+            // Ignore SSE comments.
+          } else if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim() || 'message'
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart())
+          }
+
+          newlineIndex = buffer.indexOf('\n')
+        }
+      }
+
+      if (buffer.trim().length > 0) {
+        const line = buffer.replace(/\r$/, '')
+        if (line.startsWith('data:')) {
           dataLines.push(line.slice(5).trimStart())
         }
-
-        newlineIndex = buffer.indexOf('\n')
       }
-    }
 
-    if (buffer.trim().length > 0) {
-      const line = buffer.replace(/\r$/, '')
-      if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trimStart())
-      }
+      await flushEvent()
+    } finally {
+      signal.removeEventListener('abort', cancelReader)
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
     }
-
-    await flushEvent()
-    await reader.cancel().catch(() => undefined)
   }
 
   private applyRemoteSnapshot(snapshot: RemoteNowPlayingSnapshot): void {
@@ -724,7 +861,8 @@ export class AstraIntegrationService {
     this.emitState()
   }
 
-  private async refreshArtwork(trackId: string | null, artworkUrl: string | null): Promise<void> {
+  private async refreshArtwork(connection: AstraConnection, trackId: string | null, artworkUrl: string | null): Promise<void> {
+    if (!this.isCurrentConnection(connection)) return
     const artworkKey = getArtworkKey(trackId, artworkUrl)
     const remoteArtworkKey = getArtworkKey(
       this.remoteSnapshot?.currentTrack?.id ?? null,
@@ -753,18 +891,26 @@ export class AstraIntegrationService {
       return
     }
 
-    const resolvedArtworkUrl = artworkUrl
-    const response = await this.fetchImpl(resolvedArtworkUrl, {
-      headers: this.buildAuthHeaders(),
-    }).catch(() => null)
+    let response: Response | null = null
+    let bytes: Buffer | null = null
+    try {
+      const resolvedArtworkUrl = new URL(artworkUrl, `${connection.config.baseUrl}/`).toString()
+      response = await this.fetchImpl(resolvedArtworkUrl, {
+        headers: this.buildAuthHeaders(connection),
+        signal: connection.controller.signal,
+      })
+      if (response.ok) bytes = Buffer.from(await response.arrayBuffer())
+    } catch {
+      // Artwork failures should not interrupt playback observation.
+    }
+    if (!this.isCurrentConnection(connection)) return
 
-    if (!response || !response.ok) {
+    if (!response?.ok || !bytes) {
       this.failedArtworkKey = artworkKey
       return
     }
 
     const mimeType = response.headers.get('content-type') ?? 'image/png'
-    const bytes = Buffer.from(await response.arrayBuffer())
     const artworkDataUrl = bufferToDataUrl(bytes, mimeType)
 
     const remoteSnapshot = this.remoteSnapshot
@@ -785,9 +931,9 @@ export class AstraIntegrationService {
     this.emitState()
   }
 
-  private buildAuthHeaders(extraHeaders?: Record<string, string>): HeadersInit {
+  private buildAuthHeaders(connection: AstraConnection, extraHeaders?: Record<string, string>): HeadersInit {
     return {
-      Authorization: `Bearer ${this.config.token}`,
+      Authorization: `Bearer ${connection.config.token}`,
       ...extraHeaders,
     }
   }
@@ -796,8 +942,8 @@ export class AstraIntegrationService {
     return this.activeConsumers.size > 0
   }
 
-  private buildEndpoint(path: string): string {
-    return appendBasePath(this.config.baseUrl, path)
+  private buildEndpoint(connection: AstraConnection, path: string): string {
+    return appendBasePath(connection.config.baseUrl, path)
   }
 
   private async loadConfigFile(): Promise<{

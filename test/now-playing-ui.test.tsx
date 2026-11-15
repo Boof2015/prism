@@ -67,3 +67,35 @@ test('Now Playing renders TIDAL track data and uses runtime control support', ()
     Object.assign(globalThis, { window: oldWindow })
   }
 })
+
+test('Now Playing shows Astra metadata and artwork while v2 capabilities govern transport buttons', () => {
+  const oldWindow = globalThis.window
+  const initial = useNowPlayingStore.getInitialState()
+  const previous = { ...initial }
+  Object.assign(globalThis, { window: { electronAPI: { platform: 'darwin' } } })
+  try {
+    const astra: NowPlayingProviderState = {
+      ...provider, providerId: 'astra', supportsTransportControls: false,
+      snapshot: { ...provider.snapshot!, duration: 180,
+        currentTrack: { ...provider.snapshot!.currentTrack!, id: 'opaque-astra-ref', title: 'Astra Track',
+          artworkDataUrl: 'data:image/png;base64,Y292ZXI=' } },
+    }
+    Object.assign(initial, { nowPlayingState: { ...previous.nowPlayingState,
+      activeProviderId: 'astra', hasConfiguredProvider: true, onboardingRequired: false,
+      providers: { ...previous.nowPlayingState.providers, astra } } })
+    const settings = createDefaultProfile().scopeSettings.nowPlaying
+    const theme = resolveTheme(createDefaultTheme(), 'dark').nowPlaying
+    const render = () => renderToStaticMarkup(<AstraScopeModule theme={theme}
+      settings={{ ...settings, showControls: true, showCoverArt: true, showTitle: true }} />)
+    assert.match(render(), /Astra Track/)
+    assert.match(render(), /data:image\/png;base64,Y292ZXI=/)
+    assert.doesNotMatch(render(), /aria-label="(?:Next track|Previous track|Play)"/)
+    astra.supportsTransportControls = true
+    assert.match(render(), /aria-label="Next track"/)
+    assert.match(render(), /aria-label="Previous track"/)
+    assert.match(render(), /aria-label="Play"/)
+  } finally {
+    Object.assign(initial, previous)
+    Object.assign(globalThis, { window: oldWindow })
+  }
+})

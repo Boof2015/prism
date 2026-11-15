@@ -363,6 +363,10 @@ The TUI build downloads the pinned FTXUI source through CMake. Linux also requir
 
 Prism can optionally connect to [Astra](https://github.com/Boof2015/astra) through its local API to show currently playing music, cover art, track information, and playback controls alongside your scopes.
 
+In Astra, open **Settings → Integrations → Local API**, enable the API, and copy its endpoint and API key. In Prism’s **Now Playing** settings, expand **Astra**, paste the endpoint into **API URL** and the key into **API Token**, then save. The full copied link (including `/v2/capabilities`) works directly; a server address such as `http://127.0.0.1:38401` also works. Previously saved endpoint links are normalized automatically.
+
+Prism uses API v2 when available and automatically falls back to v1 for older Astra releases. Enable playback controls in Astra’s Local API settings to use Prism’s transport buttons; v2 connections with observation permission alone still show track information and artwork. API tokens are stored securely.
+
 Prism does not require Astra and works as a standalone application.
 
 ## Support

@@ -495,12 +495,12 @@ export default function NowPlayingConfigWindow(): JSX.Element {
 
                           <div className="now-playing-config__form-grid">
                             <label className="now-playing-config__field">
-                              <span className="now-playing-config__field-label">Base URL</span>
+                              <span className="now-playing-config__field-label">API URL</span>
                               <input
                                 className="bottom-bar__text-input now-playing-config__input"
                                 type="text"
                                 value={astraBaseUrlInput}
-                                placeholder="http://127.0.0.1:38401"
+                                placeholder="http://127.0.0.1:38401/v2/capabilities"
                                 onChange={(event) => setAstraBaseUrlInput(event.target.value)}
                               />
                             </label>
@@ -515,6 +515,10 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                                 onChange={(event) => setAstraTokenInput(event.target.value)}
                               />
                             </label>
+                          </div>
+
+                          <div className="settings-info-text">
+                            Paste the Local API endpoint copied from Astra’s settings, or enter its server address.
                           </div>
 
                           <div className="settings-info-text">
