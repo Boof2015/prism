@@ -3383,6 +3383,47 @@ test('SpectrumAnalyzer keeps a left-only Mid curve while reporting the left chan
   }
 })
 
+test('SpectrumAnalyzer measures bin-centered and off-bin tones across pixel boundaries', () => {
+  const sampleRate = 48000
+  const fftSize = 2048
+  const binWidth = sampleRate / fftSize
+  for (const [bin, amplitude] of [[64, 1], [64, 1.25], [64.25, 0.25], [64.5, 1]]) {
+    const frequencyHz = bin * binWidth
+    const { left } = createCompositeStereoChunk([{ frequencyHz, amplitude }], sampleRate, fftSize)
+    const right = new Float32Array(fftSize)
+    const peaks: SpectrumPeakInfo[] = []
+    renderSpectrumSnapshot({
+      fftSize, smoothing: 0, tiltDbPerOctave: 0, showSideLine: false, capturePeakInfo: true,
+      onPeakInfo: peak => { if (peak) peaks.push(peak) },
+      dataSource: {
+        getSampleRate: () => sampleRate, isPlaying: () => true, subscribeToSessionChanges: () => () => {},
+        getPendingSpectrumSamples: () => [], getPendingSpectrumStereoSamples: () => [{ left, right }],
+      },
+    })
+    assert.equal(peaks.length, 1)
+    const centered = Number.isInteger(bin)
+    assertAlmostEqual(peaks[0].dbfs, 20 * Math.log10(amplitude), centered ? 0.01 : 0.35, `level at bin ${bin}`)
+    assertAlmostEqual(peaks[0].frequencyHz, frequencyHz, centered ? 0.01 : 0.02 * binWidth, `frequency at bin ${bin}`)
+  }
+})
+
+test('SpectrumAnalyzer reads the louder channel on a slope at the selected Mid peak', () => {
+  const mid = new Float32Array(1024).fill(-100)
+  mid.set([-70, -10, -25], 63) // The fitted Mid peak is at bin 64.3.
+  const channelMax = new Float32Array(1024).fill(-100)
+  channelMax.set([-69, -3, -2, 0], 63)
+  const bridge = new BridgeSpectrumAnalyzer()
+  bridge.setMagnitudes(mid, undefined, channelMax)
+  const peaks: SpectrumPeakInfo[] = []
+  renderSpectrumSnapshot({
+    nativeAnalyzer: bridge, showSideLine: false, capturePeakInfo: true, tiltDbPerOctave: 0,
+    onPeakInfo: peak => { if (peak) peaks.push(peak) },
+  })
+  assert.equal(peaks.length, 1)
+  assertAlmostEqual(peaks[0].frequencyHz, 64.3 * 48000 / 2048, 0.01, 'Mid peak frequency')
+  assertAlmostEqual(peaks[0].dbfs, -2.7, 0.01, 'channel level between bins 64 and 65')
+})
+
 test('SpectrumAnalyzer tilt can change the visible peak while each readout stays un-tilted', () => {
   const dom = installFakeCanvasDom()
   const sampleRate = 48000

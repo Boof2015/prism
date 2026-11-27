@@ -612,10 +612,13 @@ export class SpectrumAnalyzer {
       return this.getInterpolatedValue(data, index)
     }
 
-    const offset = index - center
     const previous = data[center - 1]
     const current = data[center]
     const next = data[center + 1]
+    // The selected display peak can fall on a slope in the louder-channel spectrum.
+    if (current < previous || current < next) return this.getInterpolatedValue(data, index)
+
+    const offset = index - center
     return current + 0.5 * offset * (
       next - previous + offset * (previous - (2 * current) + next)
     )
@@ -659,8 +662,9 @@ export class SpectrumAnalyzer {
       const y2 = data[peakBin]
       const y3 = data[peakBin + 1]
       const denominator = y1 - (2 * y2) + y3
-      if (Math.abs(denominator) > 1e-9) {
-        const offset = Math.max(-0.5, Math.min(0.5, 0.5 * (y1 - y3) / denominator))
+      // The highest bin in this pixel can be on the flank of a peak in the next pixel.
+      if (y2 >= y1 && y2 >= y3 && denominator < -1e-9) {
+        const offset = 0.5 * (y1 - y3) / denominator
         const interpolatedDb = y2 - (0.25 * (y1 - y3) * offset)
         return {
           rawDb: interpolatedDb,
