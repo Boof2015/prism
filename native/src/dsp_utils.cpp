@@ -217,7 +217,7 @@ void FIRFilter::designBandpass(float centerFreq, float bandwidth, float sampleRa
     // Calculate filter order
     float deltaF = (wc2 - wc1) / static_cast<float>(M_PI);
     int order = static_cast<int>((sidelobeAtten - 8) / (2.285 * deltaF * M_PI));
-    order = std::clamp(order, 1, 512);
+    order = std::clamp(order, 1, maxOrder);
     order_ = static_cast<size_t>(order);
 
     size_t len = order + 1;
@@ -281,6 +281,18 @@ float FIRFilter::process(float input) {
 
     idx_ = (idx_ + 1) % nTaps;
     return out;
+}
+
+void FIRFilter::advance(const float* input, size_t count) {
+    if (delay_.empty()) return;
+    while (count > 0) {
+        const size_t part = std::min(count, delay_.size() - idx_);
+        std::copy_n(input, part, delay_.data() + idx_);
+        idx_ += part;
+        if (idx_ == delay_.size()) idx_ = 0;
+        input += part;
+        count -= part;
+    }
 }
 
 void FIRFilter::reset() {

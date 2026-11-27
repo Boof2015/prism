@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -904,6 +905,69 @@ void testScopePlotModels() {
         "vectorscope detail settings should change the adaptive point budget");
 }
 
+void testTriggerHistoryMatchesEagerFir() {
+    constexpr size_t size = Visualizer::OSCILLOSCOPE_BUFFER_SIZE;
+    Visualizer::OscilloscopeTriggerHistory history;
+    DSP::FIRFilter eager;
+    eager.designBandpass(200, 20, 48000);
+    std::vector<float> expected(size);
+    size_t write = 0;
+    uint32_t noise = 7;
+    auto push = [&](size_t count, bool silent = false) {
+        std::vector<float> input(count);
+        for (float& sample : input) {
+            noise = noise * 1664525u + 1013904223u;
+            sample = silent ? 0.0f : static_cast<float>(noise >> 8) / 8388608.0f - 1.0f;
+            expected[write] = eager.process(sample);
+            write = (write + 1) % size;
+        }
+        history.push(input.data(), count);
+    };
+    auto check = [&](size_t age) {
+        const float actual = history.sampleAtAge(age);
+        const float wanted = expected[(write + size - age) % size];
+        require(std::memcmp(&actual, &wanted, sizeof(float)) == 0,
+            "on-demand trigger samples must match the eager FIR bit for bit");
+    };
+    auto tune = [&](float pitch, float rate) {
+        eager.designBandpass(pitch, pitch * 0.1f, rate);
+        history.tune(pitch, rate);
+        require(eager.getDelay() == history.getDelay(), "retuning must preserve the trigger delay");
+    };
+    auto checkAll = [&] {
+        for (size_t age = 1; age <= size; ++age) check(age);
+    };
+
+    push(2 * size + 7);
+    check(size); // Oldest readable sample after an oversized push.
+    tune(6000, 32000); // Shorter filter, with a nonempty delay line.
+    push(1);
+    check(1);
+    push(5); // Append to a block after reading its prefix.
+    tune(183, 96000);
+    push(513);
+    tune(183, 44100);
+    push(0);
+    push(400);
+    checkAll(); // Includes samples captured under all three previous tunings.
+
+    history.reset(48000);
+    eager.designBandpass(200, 20, 48000);
+    std::fill(expected.begin(), expected.end(), 0.0f);
+    write = 0;
+    checkAll();
+    push(1, true); // Reset clears the visible ring but retains the FIR's delay samples.
+    check(1);
+    push(size + 401, true);
+    require(!history.entireHistorySilent(), "silence must account for the retained FIR delay");
+    checkAll();
+    push(512, true);
+    require(history.entireHistorySilent(), "a full ring of settled silence has no rising crossing");
+    push(1);
+    require(!history.entireHistorySilent(), "one new signal sample must invalidate settled silence");
+    check(1);
+}
+
 void testPitchReadoutResponse() {
     constexpr float sampleRate = 48000.0f;
     Visualizer::Oscilloscope oscilloscope;
@@ -1434,6 +1498,7 @@ int main() {
     testSettingsModelAndPersistence();
     testProfileLibrary();
     testScopePlotModels();
+    testTriggerHistoryMatchesEagerFir();
     testPitchReadoutResponse();
     testScrollingHistory();
     testPipelineAndFakeCapture();

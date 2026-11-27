@@ -52,6 +52,7 @@ private:
 // Uses Kaiser-windowed bandpass design for consistent zero crossings
 class FIRFilter {
 public:
+    static constexpr int maxOrder = 512;
     FIRFilter();
 
     // Design Kaiser-windowed bandpass filter centered on frequency
@@ -59,6 +60,10 @@ public:
 
     // Process single sample
     float process(float input);
+
+    // Advance the delay line exactly as process() would, without computing outputs.
+    void advance(const float* input, size_t count);
+    size_t getTapCount() const { return delay_.size(); }
 
     // Get filter delay (for phase compensation)
     size_t getDelay() const { return order_ / 2; }
