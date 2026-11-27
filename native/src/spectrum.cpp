@@ -12,6 +12,7 @@ Spectrum::Spectrum(size_t fftSize)
     , smoothing_(0.9f)
     , bufferedSamples_(0) {
     fft_ = std::make_unique<DSP::FFT>(fftSize);
+    rebuildHannWindow();
     historyBuffer_.resize(fftSize, 0.0f);
     sideHistoryBuffer_.resize(fftSize, 0.0f);
     windowedInput_.resize(fftSize);
@@ -31,6 +32,7 @@ void Spectrum::setFFTSize(size_t size) {
         const float silenceDb = referenceEnabled_ ? -120.0f : -100.0f;
         fftSize_ = size;
         fft_ = std::make_unique<DSP::FFT>(size);
+        rebuildHannWindow();
         historyBuffer_.assign(size, 0.0f);
         sideHistoryBuffer_.assign(size, 0.0f);
         windowedInput_.resize(size);
@@ -72,18 +74,18 @@ void Spectrum::setSmoothing(float smoothing) {
     smoothing_ = std::clamp(smoothing, 0.0f, 0.99f);
 }
 
-void Spectrum::applyWindow(const float* input, float* output, size_t length) {
-    if (length <= 1) {
-        if (length == 1) {
-            output[0] = input[0];
-        }
-        return;
-    }
+void Spectrum::rebuildHannWindow() {
+    hannWindow_.assign(fftSize_, 1.0f);
+    if (fftSize_ <= 1) return;
 
-    // Hann window
-    for (size_t i = 0; i < length; i++) {
-        float window = 0.5f * (1.0f - cosf(2.0f * M_PI * i / (length - 1)));
-        output[i] = input[i] * window;
+    for (size_t i = 0; i < fftSize_; ++i) {
+        hannWindow_[i] = 0.5f * (1.0f - cosf(2.0f * M_PI * i / (fftSize_ - 1)));
+    }
+}
+
+void Spectrum::applyWindow(const std::vector<float>& input) {
+    for (size_t i = 0; i < fftSize_; ++i) {
+        windowedInput_[i] = input[i] * hannWindow_[i];
     }
 }
 
@@ -165,10 +167,10 @@ void Spectrum::updateMagnitudes() {
         }
     }
 
-    applyWindow(historyBuffer_.data(), windowedInput_.data(), fftSize_);
+    applyWindow(historyBuffer_);
     fft_->forward(windowedInput_.data(), midSpectrum_.data());
     if (needsSideSpectrum()) {
-        applyWindow(sideHistoryBuffer_.data(), windowedInput_.data(), fftSize_);
+        applyWindow(sideHistoryBuffer_);
         fft_->forward(windowedInput_.data(), sideSpectrum_.data());
     }
 

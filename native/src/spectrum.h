@@ -64,6 +64,7 @@ private:
     std::unique_ptr<DSP::FFT> fft_;
     std::vector<float> historyBuffer_;
     std::vector<float> sideHistoryBuffer_;
+    std::vector<float> hannWindow_;
     std::vector<float> windowedInput_;
     std::vector<std::complex<float>> midSpectrum_;
     std::vector<std::complex<float>> sideSpectrum_;
@@ -75,7 +76,8 @@ private:
     std::vector<float> channelMaxMagnitudes_;
     size_t bufferedSamples_;
 
-    void applyWindow(const float* input, float* output, size_t length);
+    void rebuildHannWindow();
+    void applyWindow(const std::vector<float>& input);
     void pushHistory(std::vector<float>& history, const float* input, size_t length);
     void pushZeroHistory(std::vector<float>& history, size_t length);
     float magnitudeToDb(float magnitude, float correctionDb) const;
