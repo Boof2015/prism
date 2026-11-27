@@ -25,7 +25,7 @@ export default function ThemedSelect({
   ...props
 }: ThemedSelectProps): JSX.Element {
   return (
-    <div className={['settings-control__select', 'themed-select', className].filter(Boolean).join(' ')}>
+    <div className={['themed-select', className].filter(Boolean).join(' ')}>
       <select className="themed-select__control" {...props}>
         {children}
       </select>

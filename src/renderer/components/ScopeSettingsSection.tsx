@@ -1,9 +1,8 @@
 import { SpectrumReferenceControls } from './SpectrumReference'
-import { useState, type CSSProperties, type JSX, type ReactNode } from 'react'
+import { useId, useState, type JSX } from 'react'
 import type { ScopeKind } from '../../types/scope'
-import { SCOPE_LABELS, isTransformableScopeKind } from '../../types/scope'
-import type { ScopeSettings } from '../../types/settings'
-import { frequencyRangeLabel } from '../../types/frequencyScale'
+import { SCOPE_SETTINGS_LABELS } from '../../types/scope'
+import { DEFAULT_SCOPE_SETTINGS, type ScopeSettings } from '../../types/settings'
 import { SCOPE_DISPLAY_ROTATIONS, type ScopeDisplayRotation } from '../../types/scopeTransform'
 import {
   MAX_SPECTROGRAM_CONTRAST,
@@ -28,238 +27,63 @@ import {
   WAVEFORM_SCROLL_SPEED_STEP,
 } from '../../types/waveform'
 import {
-  formatVectorscopeZoomDb,
   MAX_VECTORSCOPE_ZOOM_DB,
   MIN_VECTORSCOPE_ZOOM_DB,
   VECTORSCOPE_ZOOM_STEP_DB,
 } from '../../types/vectorscope'
-import ThemedSelect from './ThemedSelect'
+import {
+  ChipRow,
+  SegmentedField,
+  SelectField,
+  SettingsAction,
+  SettingsTile,
+  TabStrip,
+  ToggleChip,
+  ValueStrip,
+  formatContrast,
+  formatDbPerOctave,
+  formatDbfs,
+  formatFraction,
+  formatMultiplier,
+  formatPixels,
+  formatSeconds,
+  formatSignedDb,
+  tabId,
+  tabPanelId,
+  type SegmentOption,
+} from './settingsControls'
 
-function vectorscopeModeLabel(mode: ScopeSettings['vectorscope']['mode']): string {
-  switch (mode) {
-    case 'lissajous':
-      return 'XY (L/R)'
-    case 'polar-unipolar':
-      return 'Polar (Folded)'
-    case 'polar-bipolar':
-      return 'Polar (Bipolar)'
-    case 'linear-unipolar':
-      return 'M/S Linear (Folded)'
-    case 'linear-bipolar':
-      return 'M/S Linear (Bipolar)'
-  }
-}
+type Update = <K extends ScopeKind>(kind: K, partial: Partial<ScopeSettings[K]>) => void
 
-function lufsReadoutLabel(readout: ScopeSettings['lufsmeter']['readout']): string {
-  switch (readout) {
-    case 'integrated':
-      return 'Integrated'
-    case 'shortTerm':
-      return 'Short-term'
-    case 'momentary':
-      return 'Momentary'
-  }
-}
+const fftOptions = (sizes: readonly number[]): SegmentOption<number>[] => sizes.map((size) => ({
+  value: size,
+  label: size >= 1024 ? `${size / 1024}K` : String(size),
+  title: `${size}-point FFT`,
+}))
 
-function nowPlayingVisibleLabels(settings: ScopeSettings['nowPlaying']): string[] {
-  const labels: string[] = []
-  if (settings.showCoverArt) labels.push('Cover')
-  if (settings.showTitle) labels.push('Title')
-  if (settings.showArtist) labels.push('Artist')
-  if (settings.showProgress) labels.push('Bar')
-  if (settings.showTime) labels.push('Time')
-  if (settings.showControls) labels.push('Controls')
-  return labels
-}
+const SCALE_OPTIONS: SegmentOption<ScopeSettings['spectrum']['scaleMode']>[] = [
+  { value: 'log', label: 'Log' },
+  { value: 'mel', label: 'Mel' },
+  { value: 'linear', label: 'Linear' },
+]
 
-function appendTransformSummary(
-  parts: string[],
-  settings: { rotation: ScopeDisplayRotation; mirrorHorizontal: boolean },
-): string {
-  if (settings.rotation !== 0) parts.push(`R${settings.rotation}°`)
-  if (settings.mirrorHorizontal) parts.push('Mirror')
-  return parts.join(' · ')
-}
+const RANGE_OPTIONS: SegmentOption<ScopeSettings['spectrum']['frequencyRangeMode']>[] = [
+  { value: 'extended', label: 'Extended', title: '10 Hz to 24 kHz' },
+  { value: 'audible', label: 'Audible', title: '20 Hz to 20 kHz' },
+]
 
-export function scopeSummary(kind: ScopeKind, settings: ScopeSettings[ScopeKind]): string {
-  switch (kind) {
-    case 'waterfall': {
-      const s = settings as ScopeSettings['waterfall']
-      return `Spectrum history · ${s.historySeconds}s · ${s.density} · ${s.colorMode === 'heat' ? 'Heat' : 'Theme'}`
-    }
-    case 'spectrum': {
-      const scopeSettings = settings as ScopeSettings['spectrum']
-      const summary = `${scopeSettings.scaleMode.toUpperCase()} · ${frequencyRangeLabel(scopeSettings.frequencyRangeMode)} · ${scopeSettings.heatmap ? 'Heat' : 'Fill'} · FFT ${scopeSettings.fftSize}`
-      const parts = [summary]
-      if (scopeSettings.showSideLine) {
-        parts.push('Side')
-      }
-      if (scopeSettings.peakInfoMode === 'on') {
-        parts.push('Peak')
-      } else if (scopeSettings.peakInfoMode === 'following') {
-        parts.push('Peak Follow')
-      }
-      return appendTransformSummary(parts, scopeSettings)
-    }
-    case 'oscilloscope': {
-      const scopeSettings = settings as ScopeSettings['oscilloscope']
-      const mode = scopeSettings.pitchLock ? 'Pitch Lock' : 'Free Run'
-      return appendTransformSummary(
-        scopeSettings.underfillEnabled ? [mode, 'Fill'] : [mode],
-        scopeSettings,
-      )
-    }
-    case 'vectorscope': {
-      const scopeSettings = settings as ScopeSettings['vectorscope']
-      const parts = [vectorscopeModeLabel(scopeSettings.mode)]
-      if (scopeSettings.zoomDb !== 0) parts.push(`Zoom ${formatVectorscopeZoomDb(scopeSettings.zoomDb)}`)
-      if (scopeSettings.multiband) parts.push('RGB')
-      return parts.join(' · ')
-    }
-    case 'spectrogram': {
-      const scopeSettings = settings as ScopeSettings['spectrogram']
-      return [
-        `${scopeSettings.rotation}°`,
-        scopeSettings.scaleMode.toUpperCase(),
-        frequencyRangeLabel(scopeSettings.frequencyRangeMode),
-        scopeSettings.clarityMode,
-        ...(scopeSettings.mirrorHorizontal ? ['Mirror'] : []),
-      ].join(' · ')
-    }
-    case 'vumeter': {
-      const scopeSettings = settings as ScopeSettings['vumeter']
-      const matchedPreset = findVUReferencePreset(scopeSettings.referenceDb)
-      const refLabel = matchedPreset
-        ? matchedPreset.label
-        : `${scopeSettings.referenceDb.toFixed(1)} dBFS`
-      const base = scopeSettings.mode === 'needle'
-        ? `${scopeSettings.mode.toUpperCase()} · ${scopeSettings.needleChannels.toUpperCase()}`
-        : `${scopeSettings.mode.toUpperCase()} · ${scopeSettings.orientation.toUpperCase()}`
-      return `${base} · ${refLabel}`
-    }
-    case 'lufsmeter':
-      return `${lufsReadoutLabel((settings as ScopeSettings['lufsmeter']).readout)} LUFS`
-    case 'waveform': {
-      const scopeSettings = settings as ScopeSettings['waveform']
-      const summary = [scopeSettings.mode === 'stereo' ? 'Stereo' : 'Mono']
-      if (scopeSettings.multiband) {
-        summary.push('RGB')
-      }
-      return appendTransformSummary(summary, scopeSettings)
-    }
-    case 'nowPlaying': {
-      const visible = nowPlayingVisibleLabels(settings as ScopeSettings['nowPlaying'])
-      return visible.length > 0 ? visible.join(' · ') : 'Hidden'
-    }
-  }
-}
+const TIMELINE_OPTIONS: SegmentOption<ScopeSettings['waveform']['timelineUnit']>[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'bars-beats', label: 'Bars + beats' },
+  { value: 'seconds', label: 'Seconds' },
+]
 
-function ToggleChip({
-  label,
-  active,
-  onClick,
-}: {
-  label: string
-  active: boolean
-  onClick: () => void
-}): JSX.Element {
-  return (
-    <button
-      type="button"
-      className={`settings-chip ${active ? 'is-active' : ''}`.trim()}
-      onClick={onClick}
-    >
-      {label}
-    </button>
-  )
-}
+const ROTATION_OPTIONS: SegmentOption<ScopeDisplayRotation>[] = SCOPE_DISPLAY_ROTATIONS.map((rotation) => ({
+  value: rotation,
+  label: `${rotation}°`,
+}))
 
-function ToggleGroup({
-  label,
-  children,
-}: {
-  label: string
-  children: ReactNode
-}): JSX.Element {
-  return (
-    <div className="settings-control settings-control--full settings-control--stack">
-      <span className="settings-control__label">{label}</span>
-      <div className="settings-chip-row">
-        {children}
-      </div>
-    </div>
-  )
-}
-
-function SelectControl({
-  label,
-  value,
-  children,
-  onChange,
-}: {
-  label: string
-  value: string | number
-  children: ReactNode
-  onChange: (value: string) => void
-}): JSX.Element {
-  return (
-    <label className="settings-control">
-      <span className="settings-control__label">{label}</span>
-      <ThemedSelect
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {children}
-      </ThemedSelect>
-    </label>
-  )
-}
-
-function RangeControl({
-  label,
-  value,
-  valueLabel,
-  min,
-  max,
-  step,
-  fullWidth = true,
-  disabled = false,
-  onChange,
-}: {
-  label: string
-  value: number
-  valueLabel: string
-  min: number
-  max: number
-  step: number
-  fullWidth?: boolean
-  disabled?: boolean
-  onChange: (value: number) => void
-}): JSX.Element {
-  const percent = max > min
-    ? Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100))
-    : 0
-
-  return (
-    <label className={`settings-control ${fullWidth ? 'settings-control--full' : ''} ${disabled ? 'is-disabled' : ''}`.trim()}>
-      <span className="settings-control__label">
-        {label}
-        <span className="settings-control__value">{valueLabel}</span>
-      </span>
-      <input
-        className="settings-control__range"
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        style={{ '--range-percent': `${percent}%` } as CSSProperties}
-        disabled={disabled}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
-    </label>
-  )
-}
+const formatZoom = formatSignedDb(0)
 
 function VUReferenceControl({
   value,
@@ -269,16 +93,18 @@ function VUReferenceControl({
   onChange: (value: number) => void
 }): JSX.Element {
   const matchedPreset = findVUReferencePreset(value)
+  const defaultPreset = findVUReferencePreset(DEFAULT_VU_REFERENCE_DBFS)
   const [customExpanded, setCustomExpanded] = useState(matchedPreset === null)
   const showCustom = customExpanded || matchedPreset === null
   const selectValue = showCustom ? 'custom' : matchedPreset!.id
 
   return (
     <>
-      <SelectControl
+      <SelectField
         label="Reference"
         value={selectValue}
-        onChange={(next) => {
+        onChange={(event) => {
+          const next = event.target.value
           if (next === 'custom') {
             setCustomExpanded(true)
             return
@@ -292,34 +118,375 @@ function VUReferenceControl({
       >
         {VU_REFERENCE_PRESETS.map((preset) => (
           <option key={preset.id} value={preset.id}>
-            {`${preset.label} (${preset.dbfs} dBFS) — ${preset.description}`}
+            {`${preset.label} (${preset.dbfs} dBFS) · ${preset.description}`}
           </option>
         ))}
         <option value="custom">Custom…</option>
-      </SelectControl>
+      </SelectField>
 
       {showCustom && (
-        <RangeControl
+        <ValueStrip
           label="Custom reference"
           value={value}
-          valueLabel={`${value.toFixed(1)} dBFS`}
           min={VU_REFERENCE_MIN_DBFS}
           max={VU_REFERENCE_MAX_DBFS}
           step={0.5}
+          format={formatDbfs}
+          defaultValue={DEFAULT_VU_REFERENCE_DBFS}
           onChange={(next) => onChange(sanitizeVUReferenceDbfs(next))}
         />
+      )}
+
+      {value !== DEFAULT_VU_REFERENCE_DBFS && (
+        <SettingsAction
+          onClick={() => {
+            setCustomExpanded(false)
+            onChange(DEFAULT_VU_REFERENCE_DBFS)
+          }}
+        >
+          {`Reset to ${defaultPreset?.label ?? `${DEFAULT_VU_REFERENCE_DBFS} dBFS`}`}
+        </SettingsAction>
       )}
     </>
   )
 }
 
+function OrientationTile<K extends 'spectrum' | 'oscilloscope' | 'spectrogram' | 'waveform'>({
+  kind,
+  settings,
+  onUpdate,
+}: {
+  kind: K
+  settings: ScopeSettings[K]
+  onUpdate: Update
+}): JSX.Element {
+  return (
+    <SettingsTile title="Orientation">
+      <SegmentedField
+        label="Rotate"
+        value={settings.rotation}
+        options={ROTATION_OPTIONS}
+        onChange={(rotation) => onUpdate(kind, { rotation } as Partial<ScopeSettings[K]>)}
+      />
+      <ChipRow label="Transform">
+        <ToggleChip
+          label="Mirror"
+          title="Mirror horizontally"
+          active={settings.mirrorHorizontal}
+          onClick={() => onUpdate(kind, { mirrorHorizontal: !settings.mirrorHorizontal } as Partial<ScopeSettings[K]>)}
+        />
+      </ChipRow>
+    </SettingsTile>
+  )
+}
+
+function ScopeTiles({ kind, settings, onUpdate }: ScopeSettingsSectionProps): JSX.Element | null {
+  switch (kind) {
+    case 'spectrum': {
+      const current = settings as ScopeSettings['spectrum']
+      const defaults = DEFAULT_SCOPE_SETTINGS.spectrum
+      const update = (partial: Partial<ScopeSettings['spectrum']>): void => onUpdate('spectrum', partial)
+      return (
+        <>
+          <SettingsTile title="Analysis">
+            <SegmentedField label="FFT size" wide value={current.fftSize} options={fftOptions([1024, 2048, 4096, 8192, 16384])} onChange={(fftSize) => update({ fftSize })} />
+            <SegmentedField label="Scale" value={current.scaleMode} options={SCALE_OPTIONS} onChange={(scaleMode) => update({ scaleMode })} />
+            <SegmentedField label="Range" value={current.frequencyRangeMode} options={RANGE_OPTIONS} onChange={(frequencyRangeMode) => update({ frequencyRangeMode })} />
+          </SettingsTile>
+          <SettingsTile title="Display">
+            <ChipRow label="Display">
+              <ToggleChip label="Fill" active={current.fillGradient} onClick={() => update({ fillGradient: !current.fillGradient })} />
+              <ToggleChip label="Grid" active={current.showGrid} onClick={() => update({ showGrid: !current.showGrid })} />
+              <ToggleChip label="Side" title="Show the side (L−R) spectrum" active={current.showSideLine} onClick={() => update({ showSideLine: !current.showSideLine })} />
+            </ChipRow>
+            <SegmentedField
+              label="Peak"
+              value={current.peakInfoMode}
+              options={[
+                { value: 'off', label: 'Off' },
+                { value: 'on', label: 'On' },
+                { value: 'following', label: 'Follow', title: 'The readout follows the strongest peak' },
+              ]}
+              onChange={(peakInfoMode) => update({ peakInfoMode })}
+            />
+          </SettingsTile>
+          <SettingsTile title="Response">
+            <ValueStrip label="Tilt" value={current.tiltDbPerOctave} min={0} max={6} step={0.5} format={formatDbPerOctave} defaultValue={defaults.tiltDbPerOctave} onChange={(tiltDbPerOctave) => update({ tiltDbPerOctave })} />
+            <ValueStrip label="Smoothing" value={current.smoothing} min={0} max={0.99} step={0.01} format={formatFraction} defaultValue={defaults.smoothing} onChange={(smoothing) => update({ smoothing })} />
+          </SettingsTile>
+          <SettingsTile
+            title="Heatmap"
+            dimmed={!current.heatmap}
+            toggle={{
+              label: 'Heatmap',
+              title: 'Color the spectrum by level',
+              checked: current.heatmap,
+              onChange: (heatmap) => update({ heatmap }),
+            }}
+          >
+            <ValueStrip label="Heat tilt" value={current.heatmapTiltDbPerOctave} min={0} max={6} step={0.5} format={formatDbPerOctave} defaultValue={defaults.heatmapTiltDbPerOctave} disabled={!current.heatmap} onChange={(heatmapTiltDbPerOctave) => update({ heatmapTiltDbPerOctave })} />
+            <ValueStrip label="Heat smoothing" value={current.heatmapSmoothing} min={0} max={0.99} step={0.01} format={formatFraction} defaultValue={defaults.heatmapSmoothing} disabled={!current.heatmap} onChange={(heatmapSmoothing) => update({ heatmapSmoothing })} />
+          </SettingsTile>
+          <OrientationTile kind="spectrum" settings={current} onUpdate={onUpdate} />
+        </>
+      )
+    }
+
+    case 'oscilloscope': {
+      const current = settings as ScopeSettings['oscilloscope']
+      const update = (partial: Partial<ScopeSettings['oscilloscope']>): void => onUpdate('oscilloscope', partial)
+      return (
+        <>
+          <SettingsTile title="Display">
+            <ChipRow label="Display">
+              <ToggleChip label="Pitch lock" title="Hold the trace steady on the detected pitch" active={current.pitchLock} onClick={() => update({ pitchLock: !current.pitchLock })} />
+              <ToggleChip label="Underfill" active={current.underfillEnabled} onClick={() => update({ underfillEnabled: !current.underfillEnabled })} />
+              <ToggleChip label="Grid" active={current.showGrid} onClick={() => update({ showGrid: !current.showGrid })} />
+            </ChipRow>
+          </SettingsTile>
+          <SettingsTile title="Trace">
+            <ValueStrip label="Line width" value={current.lineWidth} min={0.5} max={4} step={0.5} format={formatPixels} defaultValue={DEFAULT_SCOPE_SETTINGS.oscilloscope.lineWidth} onChange={(lineWidth) => update({ lineWidth })} />
+          </SettingsTile>
+          <OrientationTile kind="oscilloscope" settings={current} onUpdate={onUpdate} />
+        </>
+      )
+    }
+
+    case 'vectorscope': {
+      const current = settings as ScopeSettings['vectorscope']
+      const defaults = DEFAULT_SCOPE_SETTINGS.vectorscope
+      const update = (partial: Partial<ScopeSettings['vectorscope']>): void => onUpdate('vectorscope', partial)
+      return (
+        <>
+          <SettingsTile title="View">
+            <SelectField
+              label="Mode"
+              value={current.mode}
+              onChange={(event) => update({ mode: event.target.value as ScopeSettings['vectorscope']['mode'] })}
+            >
+              <option value="lissajous">XY (L/R)</option>
+              <option value="polar-unipolar">Polar (folded)</option>
+              <option value="polar-bipolar">Polar (bipolar)</option>
+              <option value="linear-unipolar">M/S linear (folded)</option>
+              <option value="linear-bipolar">M/S linear (bipolar)</option>
+            </SelectField>
+            <ValueStrip label="Zoom" value={current.zoomDb} min={MIN_VECTORSCOPE_ZOOM_DB} max={MAX_VECTORSCOPE_ZOOM_DB} step={VECTORSCOPE_ZOOM_STEP_DB} format={formatZoom} defaultValue={defaults.zoomDb} onChange={(zoomDb) => update({ zoomDb })} />
+          </SettingsTile>
+          <SettingsTile title="Overlays">
+            <ChipRow label="Overlays">
+              <ToggleChip label="RGB" title="Color the trace by frequency band" active={current.multiband} onClick={() => update({ multiband: !current.multiband })} />
+              <ToggleChip label="Grid" active={current.showGrid} onClick={() => update({ showGrid: !current.showGrid })} />
+            </ChipRow>
+          </SettingsTile>
+          <SettingsTile title="Trace">
+            <ValueStrip label="Persistence" value={current.persistence} min={0} max={0.5} step={0.01} format={formatFraction} defaultValue={defaults.persistence} onChange={(persistence) => update({ persistence })} />
+            <ValueStrip label="Line width" value={current.lineWidth} min={0.5} max={4} step={0.5} format={formatPixels} defaultValue={defaults.lineWidth} onChange={(lineWidth) => update({ lineWidth })} />
+          </SettingsTile>
+        </>
+      )
+    }
+
+    case 'spectrogram': {
+      const current = settings as ScopeSettings['spectrogram']
+      const defaults = DEFAULT_SCOPE_SETTINGS.spectrogram
+      const update = (partial: Partial<ScopeSettings['spectrogram']>): void => onUpdate('spectrogram', partial)
+      return (
+        <>
+          <SettingsTile title="Analysis">
+            <SegmentedField label="FFT size" wide value={current.fftSize} options={fftOptions([512, 1024, 2048, 4096, 8192])} onChange={(fftSize) => update({ fftSize })} />
+            <SegmentedField label="Scale" value={current.scaleMode} options={SCALE_OPTIONS} onChange={(scaleMode) => update({ scaleMode })} />
+            <SegmentedField
+              label="Clarity"
+              wide
+              value={current.clarityMode}
+              options={[
+                { value: 'classic', label: 'Classic' },
+                { value: 'focused', label: 'Focused' },
+                { value: 'sharp', label: 'Sharp' },
+                { value: 'sharper', label: 'Sharper' },
+              ]}
+              onChange={(clarityMode) => update({ clarityMode })}
+            />
+            <SegmentedField label="Range" value={current.frequencyRangeMode} options={RANGE_OPTIONS} onChange={(frequencyRangeMode) => update({ frequencyRangeMode })} />
+          </SettingsTile>
+          <SettingsTile title="Display">
+            <SegmentedField
+              label="Color"
+              value={current.colorScheme}
+              options={[{ value: 'heat', label: 'Heat' }, { value: 'mono', label: 'Solid' }]}
+              onChange={(colorScheme) => update({ colorScheme })}
+            />
+            <SegmentedField label="Timeline" wide value={current.timelineUnit} options={TIMELINE_OPTIONS} onChange={(timelineUnit) => update({ timelineUnit })} />
+            <ChipRow label="Overlay">
+              <ToggleChip label="Frequency grid" active={current.showGrid} onClick={() => update({ showGrid: !current.showGrid })} />
+            </ChipRow>
+          </SettingsTile>
+          <SettingsTile title="Motion">
+            <ValueStrip label="Speed" value={current.scrollSpeed} min={1} max={MAX_SPECTROGRAM_SCROLL_SPEED} step={1} format={formatMultiplier} defaultValue={defaults.scrollSpeed} onChange={(scrollSpeed) => update({ scrollSpeed })} />
+            <ValueStrip label="Contrast" value={current.contrast} min={MIN_SPECTROGRAM_CONTRAST} max={MAX_SPECTROGRAM_CONTRAST} step={SPECTROGRAM_CONTRAST_STEP} format={formatContrast} defaultValue={defaults.contrast} onChange={(contrast) => update({ contrast })} />
+            <ValueStrip label="Tilt" value={current.tiltDbPerOctave} min={MIN_SPECTROGRAM_TILT_DB_PER_OCTAVE} max={MAX_SPECTROGRAM_TILT_DB_PER_OCTAVE} step={SPECTROGRAM_TILT_STEP} format={formatDbPerOctave} defaultValue={defaults.tiltDbPerOctave} onChange={(tiltDbPerOctave) => update({ tiltDbPerOctave })} />
+          </SettingsTile>
+          <OrientationTile kind="spectrogram" settings={current} onUpdate={onUpdate} />
+        </>
+      )
+    }
+
+    case 'vumeter': {
+      const current = settings as ScopeSettings['vumeter']
+      const update = (partial: Partial<ScopeSettings['vumeter']>): void => onUpdate('vumeter', partial)
+      return (
+        <>
+          <SettingsTile title="Meter">
+            <SegmentedField
+              label="Mode"
+              value={current.mode}
+              options={[{ value: 'bar', label: 'Bar' }, { value: 'needle', label: 'Needle' }]}
+              onChange={(mode) => update({ mode })}
+            />
+            {current.mode === 'bar' ? (
+              <SegmentedField
+                label="Orientation"
+                value={current.orientation}
+                options={[{ value: 'horizontal', label: 'Horizontal' }, { value: 'vertical', label: 'Vertical' }]}
+                onChange={(orientation) => update({ orientation })}
+              />
+            ) : (
+              <SegmentedField
+                label="Needles"
+                value={current.needleChannels}
+                options={[{ value: 'stereo', label: 'Stereo' }, { value: 'combined', label: 'Combined' }]}
+                onChange={(needleChannels) => update({ needleChannels })}
+              />
+            )}
+          </SettingsTile>
+          <SettingsTile title="Calibration">
+            <VUReferenceControl value={current.referenceDb} onChange={(referenceDb) => update({ referenceDb })} />
+          </SettingsTile>
+        </>
+      )
+    }
+
+    case 'lufsmeter': {
+      const current = settings as ScopeSettings['lufsmeter']
+      return (
+        <SettingsTile title="Readout">
+          <SegmentedField
+            label="Readout"
+            wide
+            value={current.readout}
+            options={[
+              { value: 'integrated', label: 'Integrated' },
+              { value: 'shortTerm', label: 'Short-term' },
+              { value: 'momentary', label: 'Momentary' },
+            ]}
+            onChange={(readout) => onUpdate('lufsmeter', { readout })}
+          />
+        </SettingsTile>
+      )
+    }
+
+    case 'waveform': {
+      const current = settings as ScopeSettings['waveform']
+      const update = (partial: Partial<ScopeSettings['waveform']>): void => onUpdate('waveform', partial)
+      return (
+        <>
+          <SettingsTile title="Display">
+            <SegmentedField
+              label="Mode"
+              value={current.mode}
+              options={[{ value: 'mono', label: 'Mono' }, { value: 'stereo', label: 'Stereo' }]}
+              onChange={(mode) => update({ mode })}
+            />
+            <SegmentedField label="Timeline" wide value={current.timelineUnit} options={TIMELINE_OPTIONS} onChange={(timelineUnit) => update({ timelineUnit })} />
+            <ChipRow label="Bands">
+              <ToggleChip label="Multiband" title="Color by frequency band" active={current.multiband} onClick={() => update({ multiband: !current.multiband })} />
+            </ChipRow>
+          </SettingsTile>
+          <SettingsTile title="Motion">
+            <ValueStrip label="Speed" value={current.scrollSpeed} min={MIN_WAVEFORM_SCROLL_SPEED} max={MAX_WAVEFORM_SCROLL_SPEED} step={WAVEFORM_SCROLL_SPEED_STEP} format={formatMultiplier} defaultValue={DEFAULT_SCOPE_SETTINGS.waveform.scrollSpeed} onChange={(scrollSpeed) => update({ scrollSpeed })} />
+          </SettingsTile>
+          <OrientationTile kind="waveform" settings={current} onUpdate={onUpdate} />
+        </>
+      )
+    }
+
+    case 'waterfall': {
+      const current = settings as ScopeSettings['waterfall']
+      const defaults = DEFAULT_SCOPE_SETTINGS.waterfall
+      const update = (partial: Partial<ScopeSettings['waterfall']>): void => onUpdate('waterfall', partial)
+      return (
+        <>
+          <SettingsTile title="Analysis">
+            <SegmentedField label="FFT size" wide value={current.fftSize} options={fftOptions([1024, 2048, 4096, 8192, 16384])} onChange={(fftSize) => update({ fftSize })} />
+            <SegmentedField label="Scale" value={current.scaleMode} options={SCALE_OPTIONS} onChange={(scaleMode) => update({ scaleMode })} />
+            <SegmentedField label="Range" value={current.frequencyRangeMode} options={RANGE_OPTIONS} onChange={(frequencyRangeMode) => update({ frequencyRangeMode })} />
+          </SettingsTile>
+          <SettingsTile title="Display">
+            <SegmentedField
+              label="Ridges"
+              wide
+              value={current.density}
+              options={[
+                { value: 'sparse', label: 'Sparse' },
+                { value: 'balanced', label: 'Balanced' },
+                { value: 'dense', label: 'Dense' },
+              ]}
+              onChange={(density) => update({ density })}
+            />
+            <SegmentedField
+              label="Color"
+              value={current.colorMode}
+              options={[{ value: 'theme', label: 'Theme' }, { value: 'heat', label: 'Heat' }]}
+              onChange={(colorMode) => update({ colorMode })}
+            />
+            <ChipRow label="Display">
+              <ToggleChip label="Guides" active={current.showGrid} onClick={() => update({ showGrid: !current.showGrid })} />
+            </ChipRow>
+          </SettingsTile>
+          <SettingsTile title="Response">
+            <ValueStrip label="History" value={current.historySeconds} min={1} max={30} step={1} format={formatSeconds} defaultValue={defaults.historySeconds} onChange={(historySeconds) => update({ historySeconds })} />
+            <ValueStrip label="Tilt" value={current.tiltDbPerOctave} min={-2} max={8} step={0.1} format={formatDbPerOctave} defaultValue={defaults.tiltDbPerOctave} onChange={(tiltDbPerOctave) => update({ tiltDbPerOctave })} />
+            <ValueStrip label="Smoothing" value={current.smoothing} min={0} max={0.99} step={0.01} format={formatFraction} defaultValue={defaults.smoothing} onChange={(smoothing) => update({ smoothing })} />
+          </SettingsTile>
+        </>
+      )
+    }
+
+    case 'nowPlaying': {
+      const current = settings as ScopeSettings['nowPlaying']
+      const update = (partial: Partial<ScopeSettings['nowPlaying']>): void => onUpdate('nowPlaying', partial)
+      return (
+        <SettingsTile title="Show">
+          <ChipRow label="Visible elements">
+            <ToggleChip label="Cover art" active={current.showCoverArt} onClick={() => update({ showCoverArt: !current.showCoverArt })} />
+            <ToggleChip label="Title" active={current.showTitle} onClick={() => update({ showTitle: !current.showTitle })} />
+            <ToggleChip label="Artist" active={current.showArtist} onClick={() => update({ showArtist: !current.showArtist })} />
+            <ToggleChip label="Progress bar" active={current.showProgress} onClick={() => update({ showProgress: !current.showProgress })} />
+            <ToggleChip label="Time" active={current.showTime} onClick={() => update({ showTime: !current.showTime })} />
+            <ToggleChip label="Controls" active={current.showControls} onClick={() => update({ showControls: !current.showControls })} />
+          </ChipRow>
+        </SettingsTile>
+      )
+    }
+  }
+
+  return null
+}
+
 interface ScopeSettingsSectionProps {
   kind: ScopeKind
   settings: ScopeSettings[ScopeKind]
-  onUpdate: <K extends ScopeKind>(kind: K, partial: Partial<ScopeSettings[K]>) => void
+  onUpdate: Update
 }
 
-let spectrumSettingsTab: 'general' | 'reference' = 'general'
+type SpectrumSettingsTab = 'general' | 'reference'
+
+const SPECTRUM_TABS: ReadonlyArray<{ value: SpectrumSettingsTab; label: string }> = [
+  { value: 'general', label: 'General' },
+  { value: 'reference', label: 'Reference' },
+]
+
+let spectrumSettingsTab: SpectrumSettingsTab = 'general'
 
 export default function ScopeSettingsSection({
   kind,
@@ -327,568 +494,38 @@ export default function ScopeSettingsSection({
   onUpdate,
 }: ScopeSettingsSectionProps): JSX.Element {
   const [tab, setTab] = useState(spectrumSettingsTab)
+  const idPrefix = useId()
+  const hasTabs = kind === 'spectrum'
+  const activeTab: SpectrumSettingsTab = hasTabs ? tab : 'general'
+
   return (
-    <section className="settings-scope-section">
-      <div className="settings-scope-section__header">
-        <div className="settings-scope-section__title">{SCOPE_LABELS[kind]}</div>
-        <div className="settings-scope-section__summary">{scopeSummary(kind, settings)}</div>
-      </div>
+    <section className="settings-scope-section" aria-label={`${SCOPE_SETTINGS_LABELS[kind]} settings`}>
+      <header className="settings-scope-section__header">
+        <h3 className="settings-scope-section__title">{SCOPE_SETTINGS_LABELS[kind]}</h3>
+        {hasTabs && (
+          <TabStrip
+            className="settings-tabs--compact"
+            label="Spectrum settings"
+            idPrefix={idPrefix}
+            value={tab}
+            tabs={SPECTRUM_TABS}
+            onChange={(next) => {
+              spectrumSettingsTab = next
+              setTab(next)
+            }}
+          />
+        )}
+      </header>
 
-      {kind === 'spectrum' && <div className="settings-scope-tabs" role="tablist" aria-label="Spectrum settings">
-        {(['general', 'reference'] as const).map(value => <button type="button" role="tab" key={value}
-          className={`settings-chip ${tab === value ? 'is-active' : ''}`}
-          aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} aria-controls={`spectrum-${value}-settings`}
-          onClick={() => { spectrumSettingsTab = value; setTab(value) }}
-          onKeyDown={event => {
-            if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-              event.preventDefault()
-              const next = event.key === 'Home' ? 'general' : event.key === 'End' ? 'reference' : tab === 'general' ? 'reference' : 'general'
-              spectrumSettingsTab = next; setTab(next)
-              const buttons = event.currentTarget.parentElement?.querySelectorAll('button')
-              buttons?.[next === 'general' ? 0 : 1]?.focus()
-            }
-          }}>{value === 'general' ? 'General' : 'Reference'}</button>)}
-      </div>}
-      {kind === 'spectrum' && tab === 'reference' && <div role="tabpanel" id="spectrum-reference-settings"><SpectrumReferenceControls /></div>}
-      <div className="settings-scope-section__controls" id={kind === 'spectrum' ? 'spectrum-general-settings' : undefined}
-        role={kind === 'spectrum' ? 'tabpanel' : undefined} hidden={kind === 'spectrum' && tab !== 'general'}>
-        {kind === 'waterfall' && (() => {
-          const current = settings as ScopeSettings['waterfall']
-          return <>
-            <RangeControl label="History" value={current.historySeconds} valueLabel={`${current.historySeconds}s`} min={1} max={30} step={1} fullWidth={false} onChange={(value) => onUpdate('waterfall', { historySeconds: value })} />
-            <SelectControl label="Ridges" value={current.density} onChange={(value) => onUpdate('waterfall', { density: value as ScopeSettings['waterfall']['density'] })}>
-              <option value="sparse">Sparse</option><option value="balanced">Balanced</option><option value="dense">Dense</option>
-            </SelectControl>
-            <SelectControl label="Color" value={current.colorMode} onChange={(value) => onUpdate('waterfall', { colorMode: value as ScopeSettings['waterfall']['colorMode'] })}>
-              <option value="theme">Theme</option><option value="heat">Heat</option>
-            </SelectControl>
-            <SelectControl label="FFT" value={String(current.fftSize)} onChange={(value) => onUpdate('waterfall', { fftSize: Number(value) })}>
-              {[1024, 2048, 4096, 8192, 16384].map((size) => <option key={size} value={size}>{size}</option>)}
-            </SelectControl>
-            <SelectControl label="Scale" value={current.scaleMode} onChange={(value) => onUpdate('waterfall', { scaleMode: value as ScopeSettings['waterfall']['scaleMode'] })}>
-              <option value="log">Log</option><option value="mel">Mel</option><option value="linear">Linear</option>
-            </SelectControl>
-            <SelectControl label="Range" value={current.frequencyRangeMode} onChange={(value) => onUpdate('waterfall', { frequencyRangeMode: value as ScopeSettings['waterfall']['frequencyRangeMode'] })}>
-              <option value="extended">Extended (10 Hz–up to 24 kHz)</option><option value="audible">Audible (20 Hz–20 kHz)</option>
-            </SelectControl>
-            <ToggleGroup label="Display"><ToggleChip label="Guides" active={current.showGrid} onClick={() => onUpdate('waterfall', { showGrid: !current.showGrid })} /></ToggleGroup>
-            <RangeControl label="Tilt" value={current.tiltDbPerOctave} valueLabel={`${current.tiltDbPerOctave.toFixed(1)} dB/oct`} min={-2} max={8} step={0.1} fullWidth={false} onChange={(value) => onUpdate('waterfall', { tiltDbPerOctave: value })} />
-            <RangeControl label="Smoothing" value={current.smoothing} valueLabel={current.smoothing.toFixed(2)} min={0} max={0.99} step={0.01} fullWidth={false} onChange={(value) => onUpdate('waterfall', { smoothing: value })} />
-          </>
-        })()}
-
-        {kind === 'spectrum' && (() => {
-          const current = settings as ScopeSettings['spectrum']
-          return (
-            <>
-              <SelectControl
-                label="FFT Size"
-                value={current.fftSize}
-                onChange={(value) => onUpdate('spectrum', { fftSize: Number(value) })}
-              >
-                {[1024, 2048, 4096, 8192, 16384].map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </SelectControl>
-
-              <SelectControl
-                label="Scale"
-                value={current.scaleMode}
-                onChange={(value) => onUpdate('spectrum', {
-                  scaleMode: value as ScopeSettings['spectrum']['scaleMode'],
-                })}
-              >
-                <option value="log">Log</option>
-                <option value="mel">Mel</option>
-                <option value="linear">Linear</option>
-              </SelectControl>
-
-              <SelectControl
-                label="Range"
-                value={current.frequencyRangeMode}
-                onChange={(value) => onUpdate('spectrum', {
-                  frequencyRangeMode: value as ScopeSettings['spectrum']['frequencyRangeMode'],
-                })}
-              >
-                <option value="extended">Extended (10 Hz–up to 24 kHz)</option>
-                <option value="audible">Audible (20 Hz–20 kHz)</option>
-              </SelectControl>
-
-              <SelectControl
-                label="Peak"
-                value={current.peakInfoMode}
-                onChange={(value) => onUpdate('spectrum', {
-                  peakInfoMode: value as ScopeSettings['spectrum']['peakInfoMode'],
-                })}
-              >
-                <option value="off">Off</option>
-                <option value="on">On</option>
-                <option value="following">Following</option>
-              </SelectControl>
-
-              <ToggleGroup label="Display">
-                <ToggleChip
-                  label="Fill"
-                  active={current.fillGradient}
-                  onClick={() => onUpdate('spectrum', { fillGradient: !current.fillGradient })}
-                />
-                <ToggleChip
-                  label="Heatmap"
-                  active={current.heatmap}
-                  onClick={() => onUpdate('spectrum', { heatmap: !current.heatmap })}
-                />
-                <ToggleChip
-                  label="Grid"
-                  active={current.showGrid}
-                  onClick={() => onUpdate('spectrum', { showGrid: !current.showGrid })}
-                />
-                <ToggleChip
-                  label="Side"
-                  active={current.showSideLine}
-                  onClick={() => onUpdate('spectrum', { showSideLine: !current.showSideLine })}
-                />
-              </ToggleGroup>
-
-              <RangeControl
-                label="Tilt"
-                value={current.tiltDbPerOctave}
-                valueLabel={`${current.tiltDbPerOctave.toFixed(1)} dB/oct`}
-                min={0}
-                max={6}
-                step={0.5}
-                fullWidth={false}
-                onChange={(value) => onUpdate('spectrum', { tiltDbPerOctave: value })}
-              />
-
-              <RangeControl
-                label="Heat Tilt"
-                value={current.heatmapTiltDbPerOctave}
-                valueLabel={`${current.heatmapTiltDbPerOctave.toFixed(1)} dB/oct`}
-                min={0}
-                max={6}
-                step={0.5}
-                fullWidth={false}
-                disabled={!current.heatmap}
-                onChange={(value) => onUpdate('spectrum', { heatmapTiltDbPerOctave: value })}
-              />
-
-              <RangeControl
-                label="Heat Smoothing"
-                value={current.heatmapSmoothing}
-                valueLabel={current.heatmapSmoothing.toFixed(2)}
-                min={0}
-                max={0.99}
-                step={0.01}
-                fullWidth={false}
-                disabled={!current.heatmap}
-                onChange={(value) => onUpdate('spectrum', { heatmapSmoothing: value })}
-              />
-
-              <RangeControl
-                label="Smoothing"
-                value={current.smoothing}
-                valueLabel={current.smoothing.toFixed(2)}
-                min={0}
-                max={0.99}
-                step={0.01}
-                fullWidth={false}
-                onChange={(value) => onUpdate('spectrum', { smoothing: value })}
-              />
-            </>
-          )
-        })()}
-
-        {kind === 'oscilloscope' && (() => {
-          const current = settings as ScopeSettings['oscilloscope']
-          return (
-            <>
-              <ToggleGroup label="Options">
-                <ToggleChip
-                  label="Pitch Lock"
-                  active={current.pitchLock}
-                  onClick={() => onUpdate('oscilloscope', { pitchLock: !current.pitchLock })}
-                />
-                <ToggleChip
-                  label="Underfill"
-                  active={current.underfillEnabled}
-                  onClick={() => onUpdate('oscilloscope', { underfillEnabled: !current.underfillEnabled })}
-                />
-                <ToggleChip
-                  label="Grid"
-                  active={current.showGrid}
-                  onClick={() => onUpdate('oscilloscope', { showGrid: !current.showGrid })}
-                />
-              </ToggleGroup>
-
-              <RangeControl
-                label="Line Width"
-                value={current.lineWidth}
-                valueLabel={`${current.lineWidth.toFixed(1)} px`}
-                min={0.5}
-                max={4}
-                step={0.5}
-                fullWidth={false}
-                onChange={(value) => onUpdate('oscilloscope', { lineWidth: value })}
-              />
-            </>
-          )
-        })()}
-
-        {kind === 'vectorscope' && (() => {
-          const current = settings as ScopeSettings['vectorscope']
-          return (
-            <>
-              <SelectControl
-                label="Mode"
-                value={current.mode}
-                onChange={(value) => onUpdate('vectorscope', { mode: value as ScopeSettings['vectorscope']['mode'] })}
-              >
-                <option value="lissajous">XY (L/R)</option>
-                <option value="polar-unipolar">Polar (Folded)</option>
-                <option value="polar-bipolar">Polar (Bipolar)</option>
-                <option value="linear-unipolar">M/S Linear (Folded)</option>
-                <option value="linear-bipolar">M/S Linear (Bipolar)</option>
-              </SelectControl>
-
-              <RangeControl
-                label="Zoom"
-                value={current.zoomDb}
-                valueLabel={formatVectorscopeZoomDb(current.zoomDb)}
-                min={MIN_VECTORSCOPE_ZOOM_DB}
-                max={MAX_VECTORSCOPE_ZOOM_DB}
-                step={VECTORSCOPE_ZOOM_STEP_DB}
-                fullWidth={false}
-                onChange={(value) => onUpdate('vectorscope', { zoomDb: value })}
-              />
-
-              <ToggleGroup label="Overlays">
-                <ToggleChip
-                  label="RGB"
-                  active={current.multiband}
-                  onClick={() => onUpdate('vectorscope', { multiband: !current.multiband })}
-                />
-                <ToggleChip
-                  label="Grid"
-                  active={current.showGrid}
-                  onClick={() => onUpdate('vectorscope', { showGrid: !current.showGrid })}
-                />
-              </ToggleGroup>
-
-              <RangeControl
-                label="Persistence"
-                value={current.persistence}
-                valueLabel={current.persistence.toFixed(2)}
-                min={0}
-                max={0.5}
-                step={0.01}
-                fullWidth={false}
-                onChange={(value) => onUpdate('vectorscope', { persistence: value })}
-              />
-
-              <RangeControl
-                label="Line Width"
-                value={current.lineWidth}
-                valueLabel={`${current.lineWidth.toFixed(1)} px`}
-                min={0.5}
-                max={4}
-                step={0.5}
-                fullWidth={false}
-                onChange={(value) => onUpdate('vectorscope', { lineWidth: value })}
-              />
-            </>
-          )
-        })()}
-
-        {kind === 'spectrogram' && (() => {
-          const current = settings as ScopeSettings['spectrogram']
-          return (
-            <>
-              <SelectControl
-                label="FFT Size"
-                value={current.fftSize}
-                onChange={(value) => onUpdate('spectrogram', { fftSize: Number(value) })}
-              >
-                {[512, 1024, 2048, 4096, 8192].map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </SelectControl>
-
-              <SelectControl
-                label="Scale"
-                value={current.scaleMode}
-                onChange={(value) => onUpdate('spectrogram', { scaleMode: value as ScopeSettings['spectrogram']['scaleMode'] })}
-              >
-                <option value="log">Log</option>
-                <option value="mel">Mel</option>
-                <option value="linear">Linear</option>
-              </SelectControl>
-
-              <SelectControl
-                label="Clarity"
-                value={current.clarityMode}
-                onChange={(value) => onUpdate('spectrogram', { clarityMode: value as ScopeSettings['spectrogram']['clarityMode'] })}
-              >
-                <option value="classic">Classic</option>
-                <option value="focused">Focused</option>
-                <option value="sharp">Sharp</option>
-                <option value="sharper">Sharper</option>
-              </SelectControl>
-
-              <SelectControl
-                label="Range"
-                value={current.frequencyRangeMode}
-                onChange={(value) => onUpdate('spectrogram', {
-                  frequencyRangeMode: value as ScopeSettings['spectrogram']['frequencyRangeMode'],
-                })}
-              >
-                <option value="extended">Extended (10 Hz–up to 24 kHz)</option>
-                <option value="audible">Audible (20 Hz–20 kHz)</option>
-              </SelectControl>
-
-              <SelectControl
-                label="Color"
-                value={current.colorScheme}
-                onChange={(value) => onUpdate('spectrogram', { colorScheme: value as ScopeSettings['spectrogram']['colorScheme'] })}
-              >
-                <option value="heat">Heat</option>
-                <option value="mono">Solid</option>
-              </SelectControl>
-
-              <SelectControl
-                label="Timeline"
-                value={current.timelineUnit}
-                onChange={(value) => onUpdate('spectrogram', { timelineUnit: value as ScopeSettings['spectrogram']['timelineUnit'] })}
-              >
-                <option value="off">Off</option>
-                <option value="bars-beats">Bars + Beats</option>
-                <option value="seconds">Seconds</option>
-              </SelectControl>
-
-              <ToggleGroup label="Overlay">
-                <ToggleChip
-                  label="Frequency Grid"
-                  active={current.showGrid}
-                  onClick={() => onUpdate('spectrogram', { showGrid: !current.showGrid })}
-                />
-              </ToggleGroup>
-
-              <RangeControl
-                label="Speed"
-                value={current.scrollSpeed}
-                valueLabel={`x${current.scrollSpeed.toFixed(0)}`}
-                min={1}
-                max={MAX_SPECTROGRAM_SCROLL_SPEED}
-                step={1}
-                fullWidth={false}
-                onChange={(value) => onUpdate('spectrogram', { scrollSpeed: value })}
-              />
-
-              <RangeControl
-                label="Contrast"
-                value={current.contrast}
-                valueLabel={`${current.contrast.toFixed(1)}x`}
-                min={MIN_SPECTROGRAM_CONTRAST}
-                max={MAX_SPECTROGRAM_CONTRAST}
-                step={SPECTROGRAM_CONTRAST_STEP}
-                fullWidth={false}
-                onChange={(value) => onUpdate('spectrogram', { contrast: value })}
-              />
-
-              <RangeControl
-                label="Tilt"
-                value={current.tiltDbPerOctave}
-                valueLabel={`${current.tiltDbPerOctave.toFixed(1)} dB/oct`}
-                min={MIN_SPECTROGRAM_TILT_DB_PER_OCTAVE}
-                max={MAX_SPECTROGRAM_TILT_DB_PER_OCTAVE}
-                step={SPECTROGRAM_TILT_STEP}
-                fullWidth={false}
-                onChange={(value) => onUpdate('spectrogram', { tiltDbPerOctave: value })}
-              />
-            </>
-          )
-        })()}
-
-        {kind === 'vumeter' && (() => {
-          const current = settings as ScopeSettings['vumeter']
-          return (
-            <>
-              <SelectControl
-                label="Mode"
-                value={current.mode}
-                onChange={(value) => onUpdate('vumeter', { mode: value as ScopeSettings['vumeter']['mode'] })}
-              >
-                <option value="bar">Bar</option>
-                <option value="needle">Needle</option>
-              </SelectControl>
-
-              {current.mode === 'bar' ? (
-                <SelectControl
-                  label="Orientation"
-                  value={current.orientation}
-                  onChange={(value) => onUpdate('vumeter', { orientation: value as ScopeSettings['vumeter']['orientation'] })}
-                >
-                  <option value="horizontal">Horizontal</option>
-                  <option value="vertical">Vertical</option>
-                </SelectControl>
-              ) : (
-                <SelectControl
-                  label="Needles"
-                  value={current.needleChannels}
-                  onChange={(value) => onUpdate('vumeter', { needleChannels: value as ScopeSettings['vumeter']['needleChannels'] })}
-                >
-                  <option value="stereo">Stereo</option>
-                  <option value="combined">Combined</option>
-                </SelectControl>
-              )}
-
-              <VUReferenceControl
-                value={current.referenceDb}
-                onChange={(value) => onUpdate('vumeter', { referenceDb: value })}
-              />
-
-              {current.referenceDb !== DEFAULT_VU_REFERENCE_DBFS && (
-                <ToggleGroup label="Calibration">
-                  <ToggleChip
-                    label="Reset to default"
-                    active={false}
-                    onClick={() => onUpdate('vumeter', { referenceDb: DEFAULT_VU_REFERENCE_DBFS })}
-                  />
-                </ToggleGroup>
-              )}
-            </>
-          )
-        })()}
-
-        {kind === 'lufsmeter' && (() => {
-          const current = settings as ScopeSettings['lufsmeter']
-          return (
-            <SelectControl
-              label="Readout"
-              value={current.readout}
-              onChange={(value) => onUpdate('lufsmeter', { readout: value as ScopeSettings['lufsmeter']['readout'] })}
-            >
-              <option value="integrated">Integrated</option>
-              <option value="shortTerm">Short-term</option>
-              <option value="momentary">Momentary</option>
-            </SelectControl>
-          )
-        })()}
-
-        {kind === 'waveform' && (() => {
-          const current = settings as ScopeSettings['waveform']
-          return (
-            <>
-              <ToggleGroup label="Mode">
-                <ToggleChip
-                  label="Mono"
-                  active={current.mode === 'mono'}
-                  onClick={() => onUpdate('waveform', { mode: 'mono' })}
-                />
-                <ToggleChip
-                  label="Stereo"
-                  active={current.mode === 'stereo'}
-                  onClick={() => onUpdate('waveform', { mode: 'stereo' })}
-                />
-              </ToggleGroup>
-
-              <ToggleGroup label="Bands">
-                <ToggleChip
-                  label="Multiband"
-                  active={current.multiband}
-                  onClick={() => onUpdate('waveform', { multiband: !current.multiband })}
-                />
-              </ToggleGroup>
-
-              <SelectControl
-                label="Timeline"
-                value={current.timelineUnit}
-                onChange={(value) => onUpdate('waveform', { timelineUnit: value as ScopeSettings['waveform']['timelineUnit'] })}
-              >
-                <option value="off">Off</option>
-                <option value="bars-beats">Bars + Beats</option>
-                <option value="seconds">Seconds</option>
-              </SelectControl>
-
-              <RangeControl
-                label="Speed"
-                value={current.scrollSpeed}
-                valueLabel={`x${current.scrollSpeed.toFixed(0)}`}
-                min={MIN_WAVEFORM_SCROLL_SPEED}
-                max={MAX_WAVEFORM_SCROLL_SPEED}
-                step={WAVEFORM_SCROLL_SPEED_STEP}
-                fullWidth={false}
-                onChange={(value) => onUpdate('waveform', { scrollSpeed: value })}
-              />
-            </>
-          )
-        })()}
-
-        {kind === 'nowPlaying' && (() => {
-          const current = settings as ScopeSettings['nowPlaying']
-          return (
-            <ToggleGroup label="Visible Elements">
-              <ToggleChip
-                label="Cover"
-                active={current.showCoverArt}
-                onClick={() => onUpdate('nowPlaying', { showCoverArt: !current.showCoverArt })}
-              />
-              <ToggleChip
-                label="Title"
-                active={current.showTitle}
-                onClick={() => onUpdate('nowPlaying', { showTitle: !current.showTitle })}
-              />
-              <ToggleChip
-                label="Artist"
-                active={current.showArtist}
-                onClick={() => onUpdate('nowPlaying', { showArtist: !current.showArtist })}
-              />
-              <ToggleChip
-                label="Bar"
-                active={current.showProgress}
-                onClick={() => onUpdate('nowPlaying', { showProgress: !current.showProgress })}
-              />
-              <ToggleChip
-                label="Time"
-                active={current.showTime}
-                onClick={() => onUpdate('nowPlaying', { showTime: !current.showTime })}
-              />
-              <ToggleChip
-                label="Controls"
-                active={current.showControls}
-                onClick={() => onUpdate('nowPlaying', { showControls: !current.showControls })}
-              />
-            </ToggleGroup>
-          )
-        })()}
-
-        {isTransformableScopeKind(kind) && (() => {
-          const current = settings as ScopeSettings[typeof kind]
-          return (
-            <>
-              <SelectControl
-                label="Rotate"
-                value={current.rotation}
-                onChange={(value) => onUpdate(kind, { rotation: Number(value) as ScopeDisplayRotation })}
-              >
-                {SCOPE_DISPLAY_ROTATIONS.map((rotation) => (
-                  <option key={rotation} value={rotation}>{rotation}°</option>
-                ))}
-              </SelectControl>
-
-              <ToggleGroup label="Transform">
-                <ToggleChip
-                  label="Mirror Horizontal"
-                  active={current.mirrorHorizontal}
-                  onClick={() => onUpdate(kind, { mirrorHorizontal: !current.mirrorHorizontal })}
-                />
-              </ToggleGroup>
-            </>
-          )
-        })()}
+      <div
+        className="settings-tiles"
+        role={hasTabs ? 'tabpanel' : undefined}
+        id={hasTabs ? tabPanelId(idPrefix, activeTab) : undefined}
+        aria-labelledby={hasTabs ? tabId(idPrefix, activeTab) : undefined}
+      >
+        {activeTab === 'reference'
+          ? <SpectrumReferenceControls />
+          : <ScopeTiles kind={kind} settings={settings} onUpdate={onUpdate} />}
       </div>
     </section>
   )

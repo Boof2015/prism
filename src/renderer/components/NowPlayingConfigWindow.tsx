@@ -12,6 +12,7 @@ import {
 } from 'react'
 import type { NowPlayingProviderDefinition, NowPlayingProviderId, NowPlayingProviderState } from '../../types/nowPlaying'
 import AppBanner from './AppBanner'
+import { SettingsAction, StatusIndicator, type StatusTone } from './settingsControls'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useUiStore } from '../stores/uiStore'
@@ -102,7 +103,7 @@ function getProviderStatusLabel(
   provider: NowPlayingProviderState,
 ): string {
   if (definition.comingSoon) {
-    return 'Coming Soon'
+    return 'Coming soon'
   }
 
   if (!provider.available) {
@@ -110,7 +111,7 @@ function getProviderStatusLabel(
   }
 
   if (!provider.isConfigured) {
-    return 'Not Set Up'
+    return 'Not set up'
   }
 
   switch (provider.connectionState) {
@@ -119,7 +120,7 @@ function getProviderStatusLabel(
     case 'connecting':
       return 'Connecting'
     case 'connected':
-      return provider.snapshot?.playbackState === 'playing' ? 'Live' : 'Connected'
+      return provider.snapshot?.playbackState === 'playing' ? 'Playing' : 'Connected'
     case 'error':
       return 'Error'
     case 'unavailable':
@@ -184,6 +185,21 @@ function getProviderMetaText(
   }
 }
 
+function getProviderStatusTone(
+  definition: NowPlayingProviderDefinition,
+  provider: NowPlayingProviderState,
+): StatusTone | null {
+  if (definition.comingSoon || !provider.available || !provider.isConfigured) return null
+  switch (provider.connectionState) {
+    case 'connected':
+    case 'connecting':
+    case 'error':
+      return provider.connectionState
+    default:
+      return null
+  }
+}
+
 function moveProviderToTarget(
   providerPriority: NowPlayingProviderId[],
   sourceId: NowPlayingProviderId,
@@ -209,7 +225,8 @@ function getProviderBrandColor(providerId: NowPlayingProviderId): string {
       return '#1ed760'
     case 'generic':
     case 'tidal':
-      return '#f4f6f8'
+      // Monochrome marks follow the theme so they hold on light themes.
+      return 'var(--text-primary)'
   }
 }
 
@@ -376,7 +393,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
           onLostPointerCapture={useWindowManagerDragRegions ? undefined : handleToolbarDragEnd}
         >
           <div className="now-playing-config__toolbar-copy">
-            <div className="now-playing-config__toolbar-title">Now Playing</div>
+            <div className="now-playing-config__toolbar-title">Now playing</div>
             <div className="now-playing-config__toolbar-subtitle">
               Drag providers to set priority. Expand a row to configure local integrations or tokens.
             </div>
@@ -422,9 +439,6 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                   '--provider-brand': getProviderBrandColor(providerId),
                 } as CSSProperties
                 const statusLabel = getProviderStatusLabel(definition, provider)
-                const statusClass = provider.connectionState === 'disabled' || provider.connectionState === 'unavailable'
-                  ? 'settings-status-pill'
-                  : `settings-status-pill is-${provider.connectionState}`
 
                 return (
                   <section
@@ -474,7 +488,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                           <span className="now-playing-config__provider-name-row">
                             <span className="now-playing-config__provider-name">{definition.label}</span>
                             {providerId === nowPlayingState.activeProviderId ? (
-                              <span className="now-playing-config__provider-live">Live</span>
+                              <span className="now-playing-config__provider-live" title="The Now Playing scope is showing this provider">In use</span>
                             ) : null}
                           </span>
                           <span className="now-playing-config__provider-meta">
@@ -482,10 +496,11 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                           </span>
                         </span>
 
-                        <span className={`${statusClass} now-playing-config__provider-status`.trim()}>
-                          <span className="settings-status-pill__dot" />
-                          <span>{statusLabel}</span>
-                        </span>
+                        <StatusIndicator
+                          className="now-playing-config__provider-status"
+                          tone={getProviderStatusTone(definition, provider)}
+                          label={statusLabel}
+                        />
 
                         <span className={`now-playing-config__provider-chevron ${isExpanded ? 'is-expanded' : ''}`.trim()} aria-hidden="true">
                           <ChevronIcon />
@@ -513,12 +528,12 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                             </label>
 
                             <label className="now-playing-config__field">
-                              <span className="now-playing-config__field-label">API Token</span>
+                              <span className="now-playing-config__field-label">API token</span>
                               <input
                                 className="bottom-bar__text-input now-playing-config__input"
                                 type="password"
                                 value={astraTokenInput}
-                                placeholder={nowPlayingState.configs.astra.hasToken ? 'Leave blank to keep the stored token' : 'Astra API Token'}
+                                placeholder={nowPlayingState.configs.astra.hasToken ? 'Leave blank to keep the stored token' : 'Astra API token'}
                                 onChange={(event) => setAstraTokenInput(event.target.value)}
                               />
                             </label>
@@ -535,28 +550,24 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                           </div>
 
                           <div className="settings-inline-actions now-playing-config__provider-actions">
-                            <button
-                              type="button"
-                              className="settings-chip"
+                            <SettingsAction
                               onClick={() => {
                                 void handleSaveAstraConfig()
                               }}
                             >
                               Save
-                            </button>
-                            <button
-                              type="button"
-                              className="settings-chip"
+                            </SettingsAction>
+                            <SettingsAction
+                              quiet
                               disabled={!nowPlayingState.configs.astra.hasToken}
                               onClick={() => {
                                 void handleClearAstraToken()
                               }}
                             >
-                              Clear Token
-                            </button>
-                            <button
-                              type="button"
-                              className="settings-chip"
+                              Clear token
+                            </SettingsAction>
+                            <SettingsAction
+                              quiet
                               disabled={!provider.isConfigured}
                               onClick={() => {
                                 void retryProvider('astra').catch((error) => {
@@ -569,7 +580,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                               }}
                             >
                               Retry
-                            </button>
+                            </SettingsAction>
                           </div>
 
                           {provider.lastError || provider.lastControlError ? (

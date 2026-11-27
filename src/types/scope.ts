@@ -76,3 +76,16 @@ export const SCOPE_LABELS: Record<ScopeKind, string> = {
   waveform: 'Waveform',
   nowPlaying: 'Now Playing',
 }
+
+/** Sentence-case names for the settings UI; menus and window titles keep SCOPE_LABELS. */
+export const SCOPE_SETTINGS_LABELS: Record<ScopeKind, string> = {
+  waterfall: 'Waterfall',
+  spectrum: 'Spectrum',
+  oscilloscope: 'Oscilloscope',
+  vectorscope: 'Vectorscope',
+  spectrogram: 'Spectrogram',
+  vumeter: 'VU meter',
+  lufsmeter: 'Loudness meter',
+  waveform: 'Waveform',
+  nowPlaying: 'Now playing',
+}

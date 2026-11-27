@@ -62,7 +62,6 @@ import {
 import { useThemeStore } from '../src/renderer/stores/themeStore'
 import { resolveThemeCreditDetails, resolveThemeOptionLabel } from '../src/renderer/components/BottomBar'
 import { scopeSettingsToOptions } from '../src/renderer/components/ScopeModule'
-import { scopeSummary } from '../src/renderer/components/ScopeSettingsSection'
 import {
   inverseTransformNormalizedScopePoint,
   resolveScopeCanvasLayout,
@@ -4560,21 +4559,6 @@ test('VUMeter shared needle helpers switch between stereo needles and combined R
   assertAlmostEqual(combined[0]?.vu ?? 0, dbfsToClassicVu(expectedCombinedDb), 1e-12, 'combined needle should use classic VU mapping')
 })
 
-test('scopeSummary reports VU needle channel mode', () => {
-  const profile = createDefaultProfile('Default')
-
-  assert.equal(scopeSummary('vumeter', profile.scopeSettings.vumeter), 'BAR · HORIZONTAL · K-14')
-
-  profile.scopeSettings.vumeter.mode = 'needle'
-  assert.equal(scopeSummary('vumeter', profile.scopeSettings.vumeter), 'NEEDLE · STEREO · K-14')
-
-  profile.scopeSettings.vumeter.needleChannels = 'combined'
-  assert.equal(scopeSummary('vumeter', profile.scopeSettings.vumeter), 'NEEDLE · COMBINED · K-14')
-
-  profile.scopeSettings.vumeter.referenceDb = -13.5
-  assert.equal(scopeSummary('vumeter', profile.scopeSettings.vumeter), 'NEEDLE · COMBINED · -13.5 dBFS')
-})
-
 test('VUMeter dBFS-to-VU mapping honors custom references', () => {
   // Default (K-14)
   assert.equal(dbfsToClassicVu(-14), 0)
@@ -4584,92 +4568,6 @@ test('VUMeter dBFS-to-VU mapping honors custom references', () => {
   // K-10 (loud masters)
   assert.equal(dbfsToClassicVu(-10, -10), 0)
   assert.equal(dbfsToClassicVu(-30, -10), -20)
-})
-
-test('scopeSummary includes only waveform display modes', () => {
-  const profile = createDefaultProfile('Default')
-
-  assert.equal(scopeSummary('waveform', profile.scopeSettings.waveform), 'Mono')
-
-  profile.scopeSettings.waveform.mode = 'stereo'
-  assert.equal(scopeSummary('waveform', profile.scopeSettings.waveform), 'Stereo')
-
-  profile.scopeSettings.waveform.multiband = true
-  assert.equal(scopeSummary('waveform', profile.scopeSettings.waveform), 'Stereo · RGB')
-})
-
-test('scopeSummary exposes explicit vectorscope geometry and zoom names', () => {
-  const profile = createDefaultProfile('Default')
-
-  assert.equal(scopeSummary('vectorscope', profile.scopeSettings.vectorscope), 'XY (L/R)')
-
-  profile.scopeSettings.vectorscope.mode = 'polar-unipolar'
-  profile.scopeSettings.vectorscope.zoomDb = 6
-  profile.scopeSettings.vectorscope.multiband = true
-  assert.equal(
-    scopeSummary('vectorscope', profile.scopeSettings.vectorscope),
-    'Polar (Folded) · Zoom +6 dB · RGB',
-  )
-
-  profile.scopeSettings.vectorscope.mode = 'linear-bipolar'
-  assert.equal(
-    scopeSummary('vectorscope', profile.scopeSettings.vectorscope),
-    'M/S Linear (Bipolar) · Zoom +6 dB · RGB',
-  )
-})
-
-test('scopeSummary includes loudness readout source', () => {
-  const profile = createDefaultProfile('Default')
-
-  assert.equal(scopeSummary('lufsmeter', profile.scopeSettings.lufsmeter), 'Short-term LUFS')
-
-  profile.scopeSettings.lufsmeter.readout = 'integrated'
-  assert.equal(scopeSummary('lufsmeter', profile.scopeSettings.lufsmeter), 'Integrated LUFS')
-
-  profile.scopeSettings.lufsmeter.readout = 'momentary'
-  assert.equal(scopeSummary('lufsmeter', profile.scopeSettings.lufsmeter), 'Momentary LUFS')
-})
-
-test('scopeSummary includes spectrum peak mode when enabled', () => {
-  const profile = createDefaultProfile('Default')
-
-  assert.equal(scopeSummary('spectrum', profile.scopeSettings.spectrum), 'LOG · Extended · Fill · FFT 2048')
-
-  profile.scopeSettings.spectrum.scaleMode = 'mel'
-  assert.equal(scopeSummary('spectrum', profile.scopeSettings.spectrum), 'MEL · Extended · Fill · FFT 2048')
-  profile.scopeSettings.spectrum.scaleMode = 'log'
-
-  profile.scopeSettings.spectrum.peakInfoMode = 'on'
-  assert.equal(scopeSummary('spectrum', profile.scopeSettings.spectrum), 'LOG · Extended · Fill · FFT 2048 · Peak')
-
-  profile.scopeSettings.spectrum.peakInfoMode = 'following'
-  assert.equal(scopeSummary('spectrum', profile.scopeSettings.spectrum), 'LOG · Extended · Fill · FFT 2048 · Peak Follow')
-})
-
-test('scopeSummary includes visual-scope rotation and mirroring', () => {
-  const profile = createDefaultProfile('Default')
-
-  assert.equal(scopeSummary('spectrogram', profile.scopeSettings.spectrogram), '0° · LOG · Extended · sharper')
-
-  profile.scopeSettings.spectrogram.clarityMode = 'focused'
-  assert.equal(scopeSummary('spectrogram', profile.scopeSettings.spectrogram), '0° · LOG · Extended · focused')
-  profile.scopeSettings.spectrogram.clarityMode = 'sharper'
-
-  profile.scopeSettings.spectrogram.rotation = 270
-  profile.scopeSettings.spectrogram.mirrorHorizontal = true
-  assert.equal(scopeSummary('spectrogram', profile.scopeSettings.spectrogram), '270° · LOG · Extended · sharper · Mirror')
-
-  profile.scopeSettings.spectrum.rotation = 90
-  profile.scopeSettings.spectrum.mirrorHorizontal = true
-  assert.equal(scopeSummary('spectrum', profile.scopeSettings.spectrum), 'LOG · Extended · Fill · FFT 2048 · R90° · Mirror')
-})
-
-test('scopeSummary summarizes now playing field visibility', () => {
-  const profile = createDefaultProfile('Default')
-  profile.scopeSettings.nowPlaying.showArtist = false
-  profile.scopeSettings.nowPlaying.showControls = false
-
-  assert.equal(scopeSummary('nowPlaying', profile.scopeSettings.nowPlaying), 'Cover · Title · Bar · Time')
 })
 
 test('ScopePopoutDataSource switches waveform batches between mono and stereo queues', () => {
@@ -4965,75 +4863,66 @@ test('BottomBar theme section renders compact credit metadata and opens valid li
   assert.match(componentSource, /themeCredit\.description \?/)
   assert.match(componentSource, /bottom-bar__theme-description/)
   assert.match(componentSource, /bottom-bar__theme-separator/)
-  assert.match(componentSource, /bottom-bar__section-header/)
   assert.match(componentSource, /bottom-bar__theme-credit--link/)
-  assert.match(stylesSource, /\.bottom-bar__section--theme \{[\s\S]*min-width: 480px;/)
-  assert.match(stylesSource, /\.bottom-bar__inline--theme \.settings-chip,[\s\S]*flex: 0 0 auto;/)
-  assert.match(stylesSource, /\.bottom-bar__section-header \{/)
-  assert.match(stylesSource, /\.bottom-bar__theme-metadata \{/)
+  assert.match(stylesSource, /\.bottom-bar__theme-metadata \{[\s\S]*?overflow: hidden;/)
   assert.match(stylesSource, /\.bottom-bar__theme-description \{/)
   assert.match(stylesSource, /\.bottom-bar__theme-credit--link \{/)
 })
 
-test('BottomBar separates appearance from startup behavior while keeping controls on one row', async () => {
+test('BottomBar groups global settings into tabs without resizing the window between them', async () => {
   const componentSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'BottomBar.tsx'), 'utf8')
   const stylesSource = await readFile(join(process.cwd(), 'src', 'renderer', 'styles', 'globals.css'), 'utf8')
+  const panel = (tab: string): string | undefined => componentSource.match(
+    new RegExp(`<section \\{\\.\\.\\.panelProps\\('${tab}'\\)\\}>([\\s\\S]*?)</section>`),
+  )?.[1]
 
-  const appearanceSection = componentSource.match(
-    /<section className="bottom-bar__group" aria-label="Appearance">([\s\S]*?)<\/section>/,
-  )?.[1]
-  const startupSection = componentSource.match(
-    /<section className="bottom-bar__section bottom-bar__section--startup" aria-label="Startup & Tray">([\s\S]*?)<\/section>/,
-  )?.[1]
-  assert.ok(appearanceSection)
-  assert.ok(startupSection)
-  assert.equal(appearanceSection.match(/bottom-bar__inline--window/g)?.length, 1)
-  assert.match(appearanceSection, /Window snapping is disabled/)
-  assert.doesNotMatch(appearanceSection, /desktopIntegration|loginItemStatusMessage/)
-  assert.equal(startupSection.match(/bottom-bar__inline--startup/g)?.length, 1)
-  assert.match(startupSection, /loginItemStatusMessage/)
-  assert.doesNotMatch(startupSection, /windowBackground/)
-  assert.ok(startupSection.indexOf('Open at login') < startupSection.indexOf('Login: Show Prism'))
-  assert.ok(startupSection.indexOf('Login: Show Prism') < startupSection.indexOf('Close to tray'))
-  assert.match(stylesSource, /\.bottom-bar__section--window \{[\s\S]*?min-width: 440px;/)
-  assert.match(stylesSource, /\.bottom-bar__section--startup \{[\s\S]*?min-width: 480px;/)
-  assert.match(stylesSource, /\.bottom-bar__inline--window,[\s\S]*?\.bottom-bar__inline--startup \{[\s\S]*?gap: 8px;/)
+  for (const tab of ['modules', 'audio', 'clip', 'appearance', 'nowPlaying', 'system']) {
+    assert.match(componentSource, new RegExp(`\\{ value: '${tab}', label: '`))
+    assert.ok(panel(tab), `missing ${tab} panel`)
+  }
+  assert.match(componentSource, /<TabStrip[\s\S]*?label="Global settings"/)
+  // Inactive panels stay laid out (inert, hidden) so the bar keeps one height.
+  assert.match(componentSource, /inert: activeTab !== tab/)
+  assert.match(stylesSource, /\.bottom-bar__panel \{[\s\S]*?grid-area: 1 \/ 1;[\s\S]*?visibility: hidden;/)
+  assert.match(stylesSource, /\.bottom-bar__panel\.is-active \{\n  visibility: visible;/)
+
+  const appearance = panel('appearance')!
+  const system = panel('system')!
+  assert.match(appearance, /Window snapping is disabled/)
+  assert.doesNotMatch(appearance, /desktopIntegration|loginItemStatusMessage/)
+  assert.match(system, /loginItemStatusMessage/)
+  assert.doesNotMatch(system, /windowBackground/)
+  assert.ok(system.indexOf('Open at login') < system.indexOf('Show Prism'))
+  assert.ok(system.indexOf('Show Prism') < system.indexOf('Close to tray'))
 })
 
-test('BottomBar channel routing uses horizontal space without increasing the settings height', async () => {
+test('BottomBar channel routing sits beside the source picker inside the audio tab', async () => {
   const bottomBarSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'BottomBar.tsx'), 'utf8')
   const matrixSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'ChannelRoutingMatrix.tsx'), 'utf8')
   const stylesSource = await readFile(join(process.cwd(), 'src', 'renderer', 'styles', 'globals.css'), 'utf8')
 
-  const sourceSection = bottomBarSource.match(
-    /<div className="bottom-bar__section bottom-bar__section--source">([\s\S]*?)\n            <\/div>/,
-  )?.[1]
-
-  assert.ok(sourceSection)
-  assert.doesNotMatch(sourceSection, /ChannelRoutingMatrix/)
-  assert.match(bottomBarSource, /bottom-bar__section--routing/)
-  assert.match(bottomBarSource, /<div className="bottom-bar__section-title">Channel Routing<\/div>/)
+  const sourceField = bottomBarSource.match(/<SelectField\s+label="Source"([\s\S]*?)<\/SelectField>/)?.[1]
+  assert.ok(sourceField)
+  assert.doesNotMatch(sourceField, /ChannelRoutingMatrix/)
+  assert.match(bottomBarSource, /className="bottom-bar__routing" role="group" aria-label="Channel routing"/)
+  assert.match(bottomBarSource, /activityEnabled=\{settingsOpen && activeTab === 'audio'\}/)
   assert.doesNotMatch(matrixSource, /channel-routing__header/)
   assert.match(matrixSource, /\{channel\.index \+ 1\}/)
-  assert.match(stylesSource, /\.bottom-bar__section--routing \{[\s\S]*gap: 1px;/)
-  assert.match(stylesSource, /\.channel-routing__scroll \{[\s\S]*height: 43px;/)
-  assert.match(stylesSource, /\.channel-routing__scroll \{[\s\S]*border: 1px solid var\(--control-border\);/)
-  assert.match(stylesSource, /\.channel-routing__cell \{[\s\S]*width: 28px;[\s\S]*height: 19px;/)
+  assert.match(stylesSource, /\.channel-routing__scroll \{[\s\S]*?overflow-x: auto;/)
+  assert.match(stylesSource, /\.channel-routing__cell \{[\s\S]*?width: 24px;[\s\S]*?height: 16px;/)
 })
 
-test('BottomBar close button uses flat themed control backgrounds', async () => {
+test('BottomBar close button is a quiet icon button on a tone step', async () => {
+  const bottomBarSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'BottomBar.tsx'), 'utf8')
   const stylesSource = await readFile(join(process.cwd(), 'src', 'renderer', 'styles', 'globals.css'), 'utf8')
-  const closeBlock = [...stylesSource.matchAll(/^\.settings-panel__close \{([\s\S]*?)\n\}/gm)]
-    .map((match) => match[1])
-    .find((block) => block.includes('min-height: 34px;'))
-  const closeHoverBlock = stylesSource.match(/\.settings-panel__close:hover \{([\s\S]*?)\n\}/)?.[1]
+  const closeBlock = stylesSource.match(/^\.bottom-bar__close \{([\s\S]*?)\n\}/m)?.[1]
+  const closeHoverBlock = stylesSource.match(/^\.bottom-bar__close:hover \{([\s\S]*?)\n\}/m)?.[1]
 
+  assert.match(bottomBarSource, /className="bottom-bar__close"[\s\S]*?aria-label="Close settings"/)
   assert.ok(closeBlock)
   assert.ok(closeHoverBlock)
-  assert.match(closeBlock, /background: var\(--control-bg\);/)
-  assert.match(closeHoverBlock, /background: var\(--control-bg-hover\);/)
-  assert.doesNotMatch(closeBlock, /linear-gradient/)
-  assert.doesNotMatch(closeHoverBlock, /linear-gradient/)
+  assert.match(closeBlock, /background: transparent;/)
+  assert.match(closeHoverBlock, /background: var\(--tone-3\);/)
 })
 
 test('pin buttons use a persistent filled active state distinct from inactive hover', async () => {
@@ -5062,10 +4951,11 @@ test('pin buttons use a persistent filled active state distinct from inactive ho
   assert.ok(popoutHoverBlock)
   assert.ok(popoutActiveBlock)
 
-  assert.match(toolbarHoverBlock, /background: var\(--control-bg\);/)
-  assert.match(popoutHoverBlock, /background: var\(--control-bg\);/)
-  assert.match(toolbarActiveBlock, /border-color: var\(--accent\);/)
-  assert.match(popoutActiveBlock, /border-color: var\(--accent\);/)
+  // Hovering an unpinned pin uses a lighter tone than the pinned state.
+  assert.match(toolbarHoverBlock, /background: var\(--tone-2\);/)
+  assert.match(popoutHoverBlock, /background: var\(--tone-2\);/)
+  assert.match(toolbarActiveBlock, /background: var\(--tone-3\);/)
+  assert.match(popoutActiveBlock, /background: var\(--tone-3\);/)
   assert.match(stylesSource, /\.toolbar__icon-button--pin\.is-active svg path \{\n  fill: currentColor;/)
   assert.match(stylesSource, /\.scope-popout__button--pin\.is-active svg path \{\n  fill: currentColor;/)
 })
@@ -5121,7 +5011,8 @@ test('rolling capture exposes persisted duration controls and a native toolbar d
   const trayBridgeSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'TrayControlBridge.tsx'), 'utf8')
 
   assert.match(bottomBarSource, /ROLLING_CAPTURE_DURATIONS\.map/)
-  assert.match(bottomBarSource, /setRollingCaptureSeconds\(null\)/)
+  assert.match(bottomBarSource, /\{ value: null, label: 'Off'/)
+  assert.match(bottomBarSource, /setRollingCaptureSeconds\(seconds\)/)
   assert.match(bottomBarSource, /revealRollingCaptureFolder/)
   assert.match(toolbarSource, /className=\{`toolbar__clip-chip/)
   assert.match(toolbarSource, /draggable=\{rollingCaptureStatus\.hasAudio\}/)

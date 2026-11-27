@@ -21,7 +21,7 @@ export function LocalNowPlayingProviderDetails({ providerId, provider, platform,
       <div className="settings-inline-actions now-playing-config__provider-actions">
         <button
           type="button"
-          className="settings-chip"
+          className="settings-action is-quiet"
           onClick={() => {
             void retryProvider(providerId).catch((error: unknown) => {
               onError(error instanceof Error ? error.message : `Could not reconnect to ${definition.label}.`)
