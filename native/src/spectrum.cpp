@@ -20,7 +20,6 @@ Spectrum::Spectrum(size_t fftSize)
     rawMagnitudes_.resize(fftSize / 2, -100.0f);
     // Initialize to silence (-100.0f dB)
     smoothedMagnitudes_.resize(fftSize / 2, -100.0f);
-    sideRawMagnitudes_.resize(fftSize / 2, -100.0f);
     sideSmoothedMagnitudes_.resize(fftSize / 2, -100.0f);
     leftSmoothedMagnitudes_.resize(fftSize / 2, -100.0f);
     rightSmoothedMagnitudes_.resize(fftSize / 2, -100.0f);
@@ -40,7 +39,6 @@ void Spectrum::setFFTSize(size_t size) {
         rawMagnitudes_.assign(size / 2, silenceDb);
         // Initialize to silence (-100.0f dB)
         smoothedMagnitudes_.assign(size / 2, silenceDb);
-        sideRawMagnitudes_.assign(size / 2, silenceDb);
         sideSmoothedMagnitudes_.assign(size / 2, silenceDb);
         leftSmoothedMagnitudes_.assign(size / 2, silenceDb);
         rightSmoothedMagnitudes_.assign(size / 2, silenceDb);
@@ -60,6 +58,13 @@ void Spectrum::setSampleRate(float sampleRate) {
 void Spectrum::setReferenceEnabled(bool enabled) {
     if (referenceEnabled_ == enabled) return;
     referenceEnabled_ = enabled;
+    reset();
+}
+
+void Spectrum::setAnalysisOutputs(bool sideLine, bool channelMax) {
+    if (sideLineEnabled_ == sideLine && channelMaxEnabled_ == channelMax) return;
+    sideLineEnabled_ = sideLine;
+    channelMaxEnabled_ = channelMax;
     reset();
 }
 
@@ -162,8 +167,10 @@ void Spectrum::updateMagnitudes() {
 
     applyWindow(historyBuffer_.data(), windowedInput_.data(), fftSize_);
     fft_->forward(windowedInput_.data(), midSpectrum_.data());
-    applyWindow(sideHistoryBuffer_.data(), windowedInput_.data(), fftSize_);
-    fft_->forward(windowedInput_.data(), sideSpectrum_.data());
+    if (needsSideSpectrum()) {
+        applyWindow(sideHistoryBuffer_.data(), windowedInput_.data(), fftSize_);
+        fft_->forward(windowedInput_.data(), sideSpectrum_.data());
+    }
 
     const float scale = 2.0f / static_cast<float>(fftSize_);
     const float coherentGain = fftSize_ > 1
@@ -171,20 +178,26 @@ void Spectrum::updateMagnitudes() {
         : 1.0f;
     const float correctionDb = -20.0f * log10f(coherentGain);
     for (size_t i = 0; i < rawMagnitudes_.size(); i++) {
-        const std::complex<float> mid = midSpectrum_[i];
-        const std::complex<float> side = sideSpectrum_[i];
-        const float midDb = magnitudeToDb(std::abs(mid) * scale, correctionDb);
-        const float sideDb = magnitudeToDb(std::abs(side) * scale, correctionDb);
-        const float leftDb = magnitudeToDb(std::abs(mid + side) * scale, correctionDb);
-        const float rightDb = magnitudeToDb(std::abs(mid - side) * scale, correctionDb);
-
+        const float midDb = magnitudeToDb(std::abs(midSpectrum_[i]) * scale, correctionDb);
         rawMagnitudes_[i] = midDb;
-        sideRawMagnitudes_[i] = sideDb;
         updateSmoothedMagnitude(midDb, smoothedMagnitudes_[i]);
-        updateSmoothedMagnitude(sideDb, sideSmoothedMagnitudes_[i]);
-        updateSmoothedMagnitude(leftDb, leftSmoothedMagnitudes_[i]);
-        updateSmoothedMagnitude(rightDb, rightSmoothedMagnitudes_[i]);
-        channelMaxMagnitudes_[i] = std::max(leftSmoothedMagnitudes_[i], rightSmoothedMagnitudes_[i]);
+    }
+    if (sideLineEnabled_ || referenceEnabled_) {
+        for (size_t i = 0; i < sideSmoothedMagnitudes_.size(); i++) {
+            const float sideDb = magnitudeToDb(std::abs(sideSpectrum_[i]) * scale, correctionDb);
+            updateSmoothedMagnitude(sideDb, sideSmoothedMagnitudes_[i]);
+        }
+    }
+    if (channelMaxEnabled_ || referenceEnabled_) {
+        for (size_t i = 0; i < channelMaxMagnitudes_.size(); i++) {
+            const auto mid = midSpectrum_[i];
+            const auto side = sideSpectrum_[i];
+            const float leftDb = magnitudeToDb(std::abs(mid + side) * scale, correctionDb);
+            const float rightDb = magnitudeToDb(std::abs(mid - side) * scale, correctionDb);
+            updateSmoothedMagnitude(leftDb, leftSmoothedMagnitudes_[i]);
+            updateSmoothedMagnitude(rightDb, rightSmoothedMagnitudes_[i]);
+            channelMaxMagnitudes_[i] = std::max(leftSmoothedMagnitudes_[i], rightSmoothedMagnitudes_[i]);
+        }
     }
     if (referenceEnabled_) referenceSmoothingPrimed_ = referenceSignalSamples_ >= fftSize_;
 }
@@ -196,7 +209,7 @@ void Spectrum::pushSamples(const float* input, size_t length) {
     }
     if (input != nullptr && length > 0) {
         pushHistory(historyBuffer_, input, length);
-        pushZeroHistory(sideHistoryBuffer_, length);
+        if (needsSideSpectrum()) pushZeroHistory(sideHistoryBuffer_, length);
         bufferedSamples_ = length >= fftSize_ ? fftSize_ : std::min(fftSize_, bufferedSamples_ + length);
         updateMagnitudes();
         return;
@@ -226,27 +239,21 @@ void Spectrum::pushStereoSamples(const float* left, const float* right, size_t l
                 || std::any_of(right, right + length, [](float value) { return std::abs(value) > 1e-8f; });
             if (hasSignal) referenceSignalSamples_ = std::min(fftSize_, referenceSignalSamples_ + length);
         }
-        if (length >= fftSize_) {
-            const size_t start = length - fftSize_;
-            for (size_t i = 0; i < fftSize_; i++) {
-                const float leftValue = left[start + i];
-                const float rightValue = right[start + i];
-                historyBuffer_[i] = (leftValue + rightValue) * 0.5f;
-                sideHistoryBuffer_[i] = (leftValue - rightValue) * 0.5f;
-            }
-            bufferedSamples_ = fftSize_;
-        } else {
-            const size_t keep = fftSize_ - length;
-            std::move(historyBuffer_.begin() + length, historyBuffer_.end(), historyBuffer_.begin());
-            std::move(sideHistoryBuffer_.begin() + length, sideHistoryBuffer_.end(), sideHistoryBuffer_.begin());
-            for (size_t i = 0; i < length; i++) {
-                const float leftValue = left[i];
-                const float rightValue = right[i];
-                historyBuffer_[keep + i] = (leftValue + rightValue) * 0.5f;
-                sideHistoryBuffer_[keep + i] = (leftValue - rightValue) * 0.5f;
-            }
-            bufferedSamples_ = std::min(fftSize_, bufferedSamples_ + length);
+        const bool needSide = needsSideSpectrum();
+        const size_t count = std::min(length, fftSize_);
+        const size_t keep = fftSize_ - count;
+        if (keep > 0) {
+            std::move(historyBuffer_.begin() + count, historyBuffer_.end(), historyBuffer_.begin());
+            if (needSide) std::move(sideHistoryBuffer_.begin() + count, sideHistoryBuffer_.end(), sideHistoryBuffer_.begin());
         }
+        const size_t start = length - count;
+        for (size_t i = 0; i < count; i++) {
+            const float leftValue = left[start + i];
+            const float rightValue = right[start + i];
+            historyBuffer_[keep + i] = (leftValue + rightValue) * 0.5f;
+            if (needSide) sideHistoryBuffer_[keep + i] = (leftValue - rightValue) * 0.5f;
+        }
+        bufferedSamples_ = std::min(fftSize_, bufferedSamples_ + count);
     }
     updateMagnitudes();
 }
@@ -269,7 +276,6 @@ void Spectrum::reset() {
     const float silenceDb = referenceEnabled_ ? -120.0f : -100.0f;
     std::fill(rawMagnitudes_.begin(), rawMagnitudes_.end(), silenceDb);
     std::fill(smoothedMagnitudes_.begin(), smoothedMagnitudes_.end(), silenceDb);
-    std::fill(sideRawMagnitudes_.begin(), sideRawMagnitudes_.end(), silenceDb);
     std::fill(sideSmoothedMagnitudes_.begin(), sideSmoothedMagnitudes_.end(), silenceDb);
     std::fill(leftSmoothedMagnitudes_.begin(), leftSmoothedMagnitudes_.end(), silenceDb);
     std::fill(rightSmoothedMagnitudes_.begin(), rightSmoothedMagnitudes_.end(), silenceDb);

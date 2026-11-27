@@ -2574,6 +2574,65 @@ test('SpectrumAnalyzer side line uses native stereo spectrum without draining mo
   }
 })
 
+test('SpectrumAnalyzer requests only the curves used by each desktop setting', () => {
+  const dom = installFakeCanvasDom()
+  const native = createFakeSpectrumNativeAnalyzer()
+  const outputs: Array<[boolean, boolean]> = []
+  native.setAnalysisOutputs = (side, max) => { outputs.push([side, max]) }
+  const fftSize = 4096
+  const frequencyHz = 85 * 48000 / fftSize
+  const left = createCompositeStereoChunk([{ frequencyHz, amplitude: 1 }], 48000, fftSize).left
+  const right = new Float32Array(fftSize)
+  const mono = left.map(sample => sample * 0.5)
+  const peaks: Array<SpectrumPeakInfo | null> = []
+  const analyzer = new SpectrumAnalyzer(createFakeCanvas(), {
+    nativeAnalyzer: native, fftSize, smoothing: 0, tiltDbPerOctave: 0, minFrequency: 20,
+    maxFrequency: 20000, onPeakInfo: peak => peaks.push(peak),
+    dataSource: {
+      getSampleRate: () => 48000, isPlaying: () => true, subscribeToSessionChanges: () => () => {},
+      getPendingSpectrumSamples: () => [mono], getPendingSpectrumStereoSamples: () => [{ left, right }],
+    },
+  })
+  const state = analyzer as unknown as { drawFrame(): void }
+  try {
+    state.drawFrame()
+    analyzer.setOptions({ heatmapFill: true })
+    state.drawFrame()
+    assert.ok(native.calls.fillRawMagnitudes > 0)
+    analyzer.setOptions({ referenceImporting: true })
+    state.drawFrame()
+    analyzer.setOptions({ referenceImporting: false, reference: flatReference(-20, 'overlay') })
+    state.drawFrame()
+    assert.deepEqual(outputs, [[false, false]])
+    assert.equal(native.calls.fillChannelMaxMagnitudes, 0)
+
+    analyzer.setOptions({ reference: null, showSideLine: true })
+    state.drawFrame()
+    assert.equal(native.calls.fillSideMagnitudes, 1)
+    assert.equal(native.calls.fillChannelMaxMagnitudes, 0)
+    analyzer.setOptions({ showSideLine: false, capturePeakInfo: true })
+    state.drawFrame()
+    assert.equal(native.calls.fillChannelMaxMagnitudes, 1)
+    assertAlmostEqual(peaks.at(-1)!.dbfs, 0, 0.3, 'left-only peak after enabling peak info')
+    assert.deepEqual(outputs, [[false, false], [true, false], [false, true]])
+
+    const replacement = createFakeSpectrumNativeAnalyzer()
+    const replacementOutputs: Array<[boolean, boolean]> = []
+    replacement.setAnalysisOutputs = (side, max) => { replacementOutputs.push([side, max]) }
+    analyzer.setOptions({ nativeAnalyzer: replacement })
+    state.drawFrame()
+    assert.deepEqual(replacementOutputs, [[false, true]])
+    assert.equal(replacement.calls.fillChannelMaxMagnitudes, 1)
+    analyzer.setOptions({ capturePeakInfo: false })
+    state.drawFrame()
+    assert.equal(replacement.calls.fillChannelMaxMagnitudes, 1)
+    assert.equal(peaks.at(-1), null)
+  } finally {
+    analyzer.dispose()
+    dom.restore()
+  }
+})
+
 test('default profile starts with spectrum peak info disabled', () => {
   const profile = createDefaultProfile('Default')
 

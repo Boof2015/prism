@@ -388,6 +388,7 @@ export class SpectrumAnalyzer {
     this.lastSampleRate = 0
 
     if (this.isNativeAvailable() && !this.nativeInitialized) {
+      this.nativeAnalyzer?.setAnalysisOutputs?.(this.options.showSideLine, this.options.capturePeakInfo)
       this.nativeAnalyzer?.setReferenceEnabled?.(this.referenceEnabled)
       this.nativeAnalyzer?.setFFTSize(this.options.fftSize)
       this.nativeAnalyzer?.setSampleRate(this.sampleRate)
@@ -518,7 +519,9 @@ export class SpectrumAnalyzer {
       this.settlingReferenceId = nextOptions.reference.asset.id
       this.referenceSettleUntil = performance.now() + 200
     }
-    const shouldResetForOptions = (['fftSize', 'smoothing', 'heatmapSmoothing', 'showSideLine', 'capturePeakInfo'] as const)
+    const outputsChanged = nextOptions.showSideLine !== previousOptions.showSideLine
+      || nextOptions.capturePeakInfo !== previousOptions.capturePeakInfo
+    const shouldResetForOptions = outputsChanged || (['fftSize', 'smoothing', 'heatmapSmoothing'] as const)
       .some(key => optionUpdates[key] !== undefined && optionUpdates[key] !== this.options[key])
 
     this.options = nextOptions
@@ -544,6 +547,8 @@ export class SpectrumAnalyzer {
       this.initNative()
       this.resetState()
       didReset = true
+    } else if (outputsChanged) {
+      this.nativeAnalyzer?.setAnalysisOutputs?.(nextOptions.showSideLine, nextOptions.capturePeakInfo)
     }
 
     if (dataSource && dataSource !== this.dataSource) {
@@ -1233,7 +1238,6 @@ export class SpectrumAnalyzer {
     let primaryDataLength = 0
     let heatmapDataLength = 0
     let secondaryDataLength = 0
-    let channelMaxDataLength = 0
 
     if (!this.isNativeAvailable()) {
       this.clearPendingSpectrumQueues()
@@ -1269,7 +1273,6 @@ export class SpectrumAnalyzer {
     this.ensureMagnitudeBufferSize()
     primaryData = this.nativeMagnitudeBuffer
     primaryDataLength = this.nativeAnalyzer?.fillMagnitudes(this.nativeMagnitudeBuffer) ?? 0
-    channelMaxDataLength = this.nativeAnalyzer?.fillChannelMaxMagnitudes(this.nativeChannelMaxMagnitudeBuffer) ?? 0
 
     if (options.heatmapFill && (receivedNativeSamples > 0 || !this.heatmapHasData || this.heatmapNeedsPrime)) {
       heatmapDataLength = this.nativeAnalyzer?.fillRawMagnitudes(this.nativeRawMagnitudeBuffer) ?? 0
@@ -1311,6 +1314,9 @@ export class SpectrumAnalyzer {
 
     const pointCount = Math.max(2, Math.floor(width))
     this.ensurePointBuffers(pointCount)
+    const channelMaxDataLength = options.capturePeakInfo
+      ? this.nativeAnalyzer?.fillChannelMaxMagnitudes(this.nativeChannelMaxMagnitudeBuffer) ?? 0
+      : 0
     const primaryRender = this.fillSpectrumPoints(
       primaryData,
       primaryDataLength,
