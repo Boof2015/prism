@@ -1787,6 +1787,97 @@ test('FrameScheduler updates cadence when the frame target changes without dupli
   }
 })
 
+test('FPS diagnostics do not alter dispatch cadence when toggled between frames', () => {
+  const raf = installFakeAnimationFrame()
+  try {
+    for (const frameTarget of [10, 30, 60, 120, 144, 'display-sync'] as const) {
+      const reference = new FrameScheduler({ frameTarget })
+      const observed = new FrameScheduler({ frameTarget })
+      const expected: number[] = []
+      const actual: number[] = []
+      let now = 0
+      const stopReference = reference.subscribe(() => expected.push(now))
+      const stopObserved = observed.subscribe(() => actual.push(now))
+      let unsubscribe = () => {}
+      for (let i = 0; i < 1440; i++) {
+        if (i === 101 || i === 701) unsubscribe = observed.subscribeToActualFps(() => {})
+        if (i === 503) unsubscribe()
+        now = i * 1000 / 144 + 0.12 * Math.sin(i * 2)
+        raf.runFrame(now)
+      }
+      assert.deepEqual(actual, expected, String(frameTarget))
+      assert.equal(reference.getActualFps(), null)
+      unsubscribe()
+      stopReference()
+      stopObserved()
+    }
+  } finally {
+    raf.restore()
+  }
+})
+
+test('FPS samples count dispatched intervals and publish only changed whole numbers', () => {
+  const raf = installFakeAnimationFrame()
+  try {
+    const scheduler = new FrameScheduler({ frameTarget: 30 })
+    const samples: (number | null)[] = []
+    const unsubscribe = scheduler.subscribeToActualFps(fps => samples.push(fps))
+    assert.equal(raf.pendingCount(), 0)
+    const stop = scheduler.subscribe(() => {})
+    for (let i = 0; i < 60; i++) raf.runFrame(i * 1000 / 60)
+    assert.deepEqual(samples, [null])
+    raf.runFrame(1000)
+    assert.deepEqual(samples, [null, 30])
+    for (let i = 61; i < 240; i++) raf.runFrame(i * 1000 / 60 + 0.12 * Math.sin(i * 2))
+    assert.deepEqual(samples, [null, 30])
+    for (let i = 0; i <= 20; i++) raf.runFrame(4000 + i * 100)
+    assert.equal(samples.at(-1), 10)
+    stop()
+    assert.equal(samples.at(-1), null)
+    assert.equal(raf.pendingCount(), 0)
+    unsubscribe()
+  } finally {
+    raf.restore()
+  }
+})
+
+test('FPS sampling restarts after a target change, idle, or loss of the last observer', () => {
+  const raf = installFakeAnimationFrame()
+  try {
+    const scheduler = new FrameScheduler({ frameTarget: 10 })
+    let stop = scheduler.subscribe(() => {})
+    const samples: (number | null)[] = []
+    const first = scheduler.subscribeToActualFps(fps => samples.push(fps))
+    for (let i = 0; i <= 10; i++) raf.runFrame(i * 100)
+    const remaining: (number | null)[] = []
+    const second = scheduler.subscribeToActualFps(fps => remaining.push(fps))
+    assert.deepEqual(remaining, [10])
+    first()
+    scheduler.setFrameTarget('display-sync')
+    for (let i = 0; i <= 20; i++) raf.runFrame(1050 + i * 50)
+    assert.deepEqual(remaining, [10, null, 20])
+    assert.deepEqual(samples, [null, 10])
+    second()
+    for (let i = 1; i <= 20; i++) raf.runFrame(2050 + i * 50)
+    assert.equal(scheduler.getActualFps(), null)
+
+    const reopened: (number | null)[] = []
+    const third = scheduler.subscribeToActualFps(fps => reopened.push(fps))
+    for (let i = 1; i <= 20; i++) raf.runFrame(3050 + i * 50)
+    assert.deepEqual(reopened, [null])
+    raf.runFrame(4100)
+    stop()
+    assert.deepEqual(reopened, [null, 20, null])
+    stop = scheduler.subscribe(() => {})
+    for (let i = 0; i <= 10; i++) raf.runFrame(10000 + i * 100)
+    assert.deepEqual(reopened, [null, 20, null, 10])
+    third()
+    stop()
+  } finally {
+    raf.restore()
+  }
+})
+
 test('VisualizerFrameLoop renders one invalidated frame while idle', () => {
   const raf = installFakeAnimationFrame()
 
@@ -4730,7 +4821,6 @@ test('applying a profile snapshot does not change the machine-local frame target
   } finally {
     usePerformanceStore.setState({
       frameTarget: previousPerformanceState.frameTarget,
-      dockedRenderFps: previousPerformanceState.dockedRenderFps,
     })
     useSettingsStore.setState(previousSettingsState)
   }

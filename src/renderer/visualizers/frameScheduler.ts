@@ -11,10 +11,12 @@ interface FrameSchedulerOptions {
 
 export class FrameScheduler {
   private callbacks = new Set<FrameSchedulerCallback>()
-  private fpsListeners = new Set<(fps: number) => void>()
-  private dispatchTimestamps: number[] = []
+  private fpsListeners = new Set<(fps: number | null) => void>()
+  private lastDispatchTimestamp: number | null = null
+  private sampleStart: number | null = null
+  private sampleIntervals = 0
   private frameId: number | null = null
-  private actualFps = 0
+  private actualFps: number | null = null
   private frameTarget: VisualizerFrameTarget
 
   constructor(options: FrameSchedulerOptions = {}) {
@@ -36,24 +38,25 @@ export class FrameScheduler {
   setFrameTarget(target: VisualizerFrameTarget): void {
     if (this.frameTarget === target) return
     this.frameTarget = target
-    this.dispatchTimestamps = []
-    this.updateActualFps(0)
+    this.lastDispatchTimestamp = null
+    this.resetFpsSample()
   }
 
   getFrameTarget(): VisualizerFrameTarget {
     return this.frameTarget
   }
 
-  getActualFps(): number {
+  getActualFps(): number | null {
     return this.actualFps
   }
 
-  subscribeToActualFps(listener: (fps: number) => void): () => void {
+  subscribeToActualFps(listener: (fps: number | null) => void): () => void {
     this.fpsListeners.add(listener)
     listener(this.actualFps)
 
     return () => {
       this.fpsListeners.delete(listener)
+      if (this.fpsListeners.size === 0) this.resetFpsSample()
     }
   }
 
@@ -71,8 +74,8 @@ export class FrameScheduler {
       this.frameId = null
     }
 
-    this.dispatchTimestamps = []
-    this.updateActualFps(0)
+    this.lastDispatchTimestamp = null
+    this.resetFpsSample()
   }
 
   private tick = (timestamp: number): void => {
@@ -88,7 +91,8 @@ export class FrameScheduler {
         : Date.now()
 
     if (this.shouldDispatchFrame(now)) {
-      this.recordDispatch(now)
+      this.lastDispatchTimestamp = now
+      if (this.fpsListeners.size > 0) this.sampleFps(now)
       for (const callback of [...this.callbacks]) {
         callback()
       }
@@ -102,42 +106,36 @@ export class FrameScheduler {
       return true
     }
 
-    const lastDispatchTimestamp = this.dispatchTimestamps[this.dispatchTimestamps.length - 1]
-    if (lastDispatchTimestamp === undefined) {
+    if (this.lastDispatchTimestamp === null) {
       return true
     }
 
-    return timestamp - lastDispatchTimestamp >= (1000 / this.frameTarget) - TARGET_EPSILON_MS
+    return timestamp - this.lastDispatchTimestamp >= (1000 / this.frameTarget) - TARGET_EPSILON_MS
   }
 
-  private recordDispatch(timestamp: number): void {
-    this.dispatchTimestamps.push(timestamp)
-
-    const cutoff = timestamp - FPS_WINDOW_MS
-    while (this.dispatchTimestamps.length > 0 && this.dispatchTimestamps[0] < cutoff) {
-      this.dispatchTimestamps.shift()
+  private sampleFps(timestamp: number): void {
+    if (this.sampleStart === null) {
+      this.sampleStart = timestamp
+      return
     }
 
-    const nextFps = this.computeActualFps()
-    this.updateActualFps(nextFps)
+    this.sampleIntervals += 1
+    const elapsed = timestamp - this.sampleStart
+    if (elapsed < FPS_WINDOW_MS) return
+
+    const fps = Math.round(this.sampleIntervals * 1000 / elapsed)
+    this.sampleStart = timestamp
+    this.sampleIntervals = 0
+    this.updateActualFps(fps)
   }
 
-  private computeActualFps(): number {
-    if (this.dispatchTimestamps.length < 2) {
-      return 0
-    }
-
-    const firstTimestamp = this.dispatchTimestamps[0]
-    const lastTimestamp = this.dispatchTimestamps[this.dispatchTimestamps.length - 1]
-    const elapsed = lastTimestamp - firstTimestamp
-    if (elapsed <= 0) {
-      return 0
-    }
-
-    return ((this.dispatchTimestamps.length - 1) * 1000) / elapsed
+  private resetFpsSample(): void {
+    this.sampleStart = null
+    this.sampleIntervals = 0
+    this.updateActualFps(null)
   }
 
-  private updateActualFps(fps: number): void {
+  private updateActualFps(fps: number | null): void {
     if (this.actualFps === fps) return
 
     this.actualFps = fps

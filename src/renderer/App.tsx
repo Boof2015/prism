@@ -20,8 +20,16 @@ import { useUpdateStore } from './stores/updateStore'
 import { useDesktopIntegrationStore } from './stores/desktopIntegrationStore'
 import { getRendererWindowCapabilities } from './windowCapabilities'
 import { useLinkedAnalysis } from './useLinkedAnalysis'
+import { usePerformanceStore } from './stores/performanceStore'
+import { FrameScheduler } from './visualizers/frameScheduler'
 
 export default function App(): JSX.Element {
+  const frameTarget = usePerformanceStore((s) => s.frameTarget)
+  const [frameScheduler] = useState(() => new FrameScheduler({ frameTarget }))
+  useLayoutEffect(() => {
+    frameScheduler.setFrameTarget(frameTarget)
+  }, [frameScheduler, frameTarget])
+
   const [toolbarVisible, setToolbarVisible] = useState(false)
   const [measurementActive, setMeasurementActive] = useState(false)
   const [settingsPanelHeight, setSettingsPanelHeight] = useState(0)
@@ -355,6 +363,7 @@ export default function App(): JSX.Element {
 
       <div className="prism-strip-region">
         <Strip
+          frameScheduler={frameScheduler}
           onMeasurementActiveChange={setMeasurementActive}
           linkedAnalysisEnabled={linkedAnalysisEnabled}
           linkedAnalysisProbe={linkedAnalysis.probe}
@@ -370,7 +379,7 @@ export default function App(): JSX.Element {
       {docking.enabled ? (settingsOpen && docking.active ? (
         <DockedSettingsPortal>
           <SettingsPanel />
-          <BottomBar onClose={handleCloseSettings} />
+          <BottomBar frameScheduler={frameScheduler} visible onClose={handleCloseSettings} />
         </DockedSettingsPortal>
       ) : null) : <div
         className={`prism-settings-region ${settingsVisible ? '' : 'is-hidden'}`.trim()}
@@ -378,7 +387,12 @@ export default function App(): JSX.Element {
         aria-hidden={!settingsVisible}
       >
         <SettingsPanel onHeightChange={setSettingsPanelHeight} />
-        <BottomBar onClose={handleCloseSettings} onHeightChange={setBottomBarHeight} />
+        <BottomBar
+          frameScheduler={frameScheduler}
+          visible={settingsVisible}
+          onClose={handleCloseSettings}
+          onHeightChange={setBottomBarHeight}
+        />
       </div>}
 
       {(docking.enabled || windowBackgroundMode !== 'solid') && (

@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type JSX } from 'react'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
 import { useAudioStore } from '../stores/audioStore'
 import { usePerformanceStore } from '../stores/performanceStore'
+import type { FrameScheduler } from '../visualizers/frameScheduler'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useUiStore } from '../stores/uiStore'
@@ -43,6 +44,8 @@ import {
 } from './settingsControls'
 
 interface BottomBarProps {
+  frameScheduler: FrameScheduler
+  visible: boolean
   onClose: () => void
   onHeightChange?: (height: number) => void
 }
@@ -192,7 +195,39 @@ export function resolveThemeCreditDetails(theme: ThemeCreditSource): {
   return { credit, url: null, description }
 }
 
-export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): JSX.Element {
+function DockedFpsReadout({ frameScheduler, active }: { frameScheduler: FrameScheduler, active: boolean }): JSX.Element {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [fps, setFps] = useState<number | null>(null)
+
+  useLayoutEffect(() => {
+    const doc = ref.current?.ownerDocument
+    if (!active || !doc) {
+      setFps(null)
+      return
+    }
+
+    let unsubscribe: (() => void) | undefined
+    const syncVisibility = (): void => {
+      if (doc.hidden) {
+        unsubscribe?.()
+        unsubscribe = undefined
+        setFps(null)
+      } else if (!unsubscribe) {
+        unsubscribe = frameScheduler.subscribeToActualFps(setFps)
+      }
+    }
+    syncVisibility()
+    doc.addEventListener('visibilitychange', syncVisibility)
+    return () => {
+      doc.removeEventListener('visibilitychange', syncVisibility)
+      unsubscribe?.()
+    }
+  }, [active, frameScheduler])
+
+  return <span ref={ref} className="bottom-bar__readout" title="Docked visualizer render rate">{fps ?? '-'} fps</span>
+}
+
+export default function BottomBar({ frameScheduler, visible, onClose, onHeightChange }: BottomBarProps): JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const idPrefix = useId()
   const [activeTab, setActiveTab] = useState<BottomBarTab>(lastBottomBarTab)
@@ -234,7 +269,6 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
   const linkedAnalysis = useSettingsStore((s) => s.analysisSettings.linkedAnalysis)
   const updateAnalysisSettings = useSettingsStore((s) => s.updateAnalysisSettings)
   const frameTarget = usePerformanceStore((s) => s.frameTarget)
-  const dockedRenderFps = usePerformanceStore((s) => s.dockedRenderFps)
   const setFrameTarget = usePerformanceStore((s) => s.setFrameTarget)
   const {
     themes,
@@ -386,7 +420,6 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
           ? 'Capturing'
           : 'Idle'
 
-  const roundedDockedRenderFps = Math.max(0, Math.round(dockedRenderFps))
   const themeEntries = Object.entries(themes)
   const themeCredit = resolveThemeCreditDetails(activeTheme)
 
@@ -920,9 +953,7 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
             options={FRAME_TARGET_OPTIONS}
             onChange={setFrameTarget}
           />
-          <span className="bottom-bar__readout" title="Docked visualizer render rate">
-            {roundedDockedRenderFps} fps
-          </span>
+          <DockedFpsReadout frameScheduler={frameScheduler} active={visible && activeTab === 'system'} />
         </section>
       </div>
     </div>

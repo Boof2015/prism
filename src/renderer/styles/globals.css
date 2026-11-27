@@ -2458,6 +2458,7 @@ button.toolbar__version:focus-visible {
 }
 
 .bottom-bar__readout {
+  min-inline-size: 7ch; /* Reserve space for "144 fps" while waiting for a sample. */
   color: var(--text-secondary);
   font-family: var(--ui-font-num);
   font-size: 11.5px;
