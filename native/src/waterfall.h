@@ -38,6 +38,19 @@ public:
     size_t capacitySlices() const { return capacity_; }
 
 private:
+    struct ProjectionColumn {
+        size_t lo, hi, start, end;
+        float fraction, tilt;
+    };
+    struct ProjectionCache {
+        std::vector<ProjectionColumn> grid;
+        std::vector<float> frequencies;
+        // Exact capture timestamps and projected rows, newest first.
+        std::vector<double> times;
+        std::vector<float> levels;
+    };
+    mutable ProjectionCache projection_;
+    void prepareProjection(size_t columns) const;
     WaterfallConfig config_;
     Spectrum spectrum_{2048};
     std::vector<float> history_;

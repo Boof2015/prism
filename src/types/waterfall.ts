@@ -47,6 +47,8 @@ export interface WaterfallFrame {
   audioSeconds: number
 }
 export interface WaterfallNativeAnalyzer {
+  /** A bridge may return the same immutable snapshot across multiple paints. */
+  readonly retainsFrameSnapshots?: boolean
   configure(options: WaterfallNativeConfig): void
   processStereo(left: Float32Array, right: Float32Array): void
   getFrame(ridges: number, columns: number): WaterfallFrame | null

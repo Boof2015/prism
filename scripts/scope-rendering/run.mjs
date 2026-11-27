@@ -11,9 +11,17 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const args = process.argv.slice(2)
 const option = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args[i + 1] }
 const output = resolve(option('--output', join(tmpdir(), 'prism-scope-rendering')))
-const baseline = option('--baseline', '4972180')
+const waterfallStage = option('--waterfall-stage', '')
+if (waterfallStage && !['renderer', 'native', 'combined'].includes(waterfallStage)) throw new Error('Expected renderer, native, or combined')
+const baseline = option('--baseline', waterfallStage ? '48289b0' : '4972180')
 const mode = args.includes('--benchmark') ? 'benchmark' : 'visual'
 const webkit = args.includes('--webkit')
+const displaySync = args.includes('--display-sync')
+if (displaySync && mode !== 'benchmark') throw new Error('--display-sync requires a benchmark')
+if (webkit && waterfallStage === 'native') throw new Error('Native addon comparisons require Electron')
+const currentNative = join(root, 'native/build/Release/visualizer_dsp.node')
+const baselineNative = option('--baseline-native', '')
+if (waterfallStage && !webkit && !existsSync(baselineNative)) throw new Error('Pass --baseline-native with the addon built from --baseline')
 await mkdir(output, { recursive: true })
 const base = join(output, 'baseline')
 await mkdir(base, { recursive: true })
@@ -35,7 +43,7 @@ if (args.includes('--stages')) for (const [stage, files] of Object.entries(stage
   sources[stage] = directory
 }
 for (const [variant, directory] of Object.entries(sources)) await build({
-  entryPoints: [join(root, 'scripts/scope-rendering/fixture.ts')], outfile: join(output, `${variant}.js`),
+  entryPoints: [join(root, 'scripts/scope-rendering', waterfallStage ? 'waterfallFixture.ts' : 'fixture.ts')], outfile: join(output, `${variant}.js`),
   bundle: true, format: 'iife', platform: 'browser', target: 'chrome144',
   alias: { 'scope-source': join(directory, 'src') },
 })
@@ -48,8 +56,24 @@ const all = ['spectrum', 'oscilloscope', 'spectrogram', 'waveform', 'vectorscope
 const cases = []
 const add = (id, scopes, settings = {}, stage = 'current') => cases.push({ id, stage, config: {
   mode, scopes, width: 420, height: 210, fps: 120, dpr: 2, ...settings,
+  ...(displaySync ? { displaySync: true } : {}),
 } })
-if (mode === 'visual') {
+if (waterfallStage) {
+  const transport = webkit ? 'bridge' : 'native'
+  if (mode === 'visual') {
+    const transitions = ['steady', 'resize', 'pause', 'resume']
+    if (webkit) transitions.push('late')
+    for (const dpr of [1, 2]) for (const colorMode of ['theme', 'heat']) for (const transition of transitions)
+      add(`waterfall-${colorMode}-${dpr}-${transition}`, ['waterfall'], { dpr, colorMode, transition, transport, density: 'balanced' })
+  } else {
+    for (const colorMode of ['theme', 'heat']) for (const fps of [60, 120])
+      add(`waterfall-${colorMode}-${fps}`, ['waterfall'], { width: 760, height: 360, dpr: 1, fps, colorMode, density: 'balanced', transport })
+    if (webkit) add('waterfall-held', ['waterfall'], { width: 760, height: 360, dpr: 1, fps: 60,
+      colorMode: 'theme', density: 'balanced', transport, holdSnapshot: true })
+    add('waterfall-dense', ['waterfall'], { width: 1100, height: 650, dpr: 1, fps: 60, colorMode: 'theme',
+      density: 'dense', historySeconds: 30, fftSize: 16384, transport })
+  }
+} else if (mode === 'visual') {
   for (const dpr of [1, 2]) for (const transport of ['native', 'bridge']) {
     for (const transition of ['', 'resize', 'theme', 'pause', 'reset']) add(`all-${dpr}-${transport}-${transition || 'steady'}`, all, { dpr, transport, transition })
     add(`small-${dpr}-${transport}`, all, { dpr, transport, width: 180, height: 100, background: '#f5f5f5' })
@@ -86,10 +110,11 @@ for (let round = 0; round < rounds; round++) for (const c of cases.filter(c => f
   if (webkit) c.config.transport = 'bridge'
   const variant = args.includes('--stages') ? c.stage : 'current'
   for (const v of (round % 2 ? [variant, 'baseline'] : ['baseline', variant])) runs.push({
-    id: `${c.id}-r${round}`, variant: v, bundle: join(output, `${v}.js`), config: c.config,
+    id: `${c.id}-r${round}`, variant: v, bundle: join(output, `${waterfallStage === 'native' ? 'current' : v}.js`), config: c.config,
+    ...(waterfallStage && !webkit ? { native: resolve(v === 'baseline' || waterfallStage === 'renderer' ? baselineNative : currentNative) } : {}),
   })
 }
-const manifest = { output, fonts, baseline, native: join(root, 'native/build/Release/visualizer_dsp.node'), runs,
+const manifest = { output, fonts, baseline, waterfallStage, native: currentNative, runs,
   warmup: Number(option('--warmup', '2')), seconds: Number(option('--seconds', '6')), resultName: `${mode}-results.json` }
 const manifestPath = join(output, `${mode}-manifest.json`)
 await writeFile(manifestPath, JSON.stringify(manifest, null, 2))

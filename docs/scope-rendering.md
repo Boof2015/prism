@@ -204,3 +204,92 @@ The three existing native plugin CTest binaries also passed. A fresh
 `npm run test:plugins` configuration is blocked by this checkout's existing
 `CLAP_JUCE_EXTENSIONS_PATH=/private/tmp/prism-clap-juce-extensions`, whose source
 directory no longer exists. This change does not alter that build setting.
+
+## Waterfall history reuse
+
+The desktop renderer caches the raw and softened rows from its last draw. It
+uses the 60 Hz capture tick to find a candidate and compares every projected
+Float32 input before reuse. A reset or a changed projection can produce different
+values at the same timestamp. Canvas still computes each ridge's age, position,
+opacity, and occlusion on every paint.
+
+The native analyzer caches one frequency grid and the preceding selection of
+projected spectra. It matches exact capture timestamps while traversing the
+previous and current selections in time order. Raw FFT history remains available
+for reprojection after a resize, scale change, or tilt adjustment. The plugin
+bridge can return the same immutable frame on redraw. It reuses the softened
+matrix for that snapshot and prepares a replacement when a new frame arrives.
+Both renderers reuse horizontal positions while the plot bounds are stable.
+
+At 512 columns and 64 ridges on arm64, the native cache buffers retained
+154,112 bytes. The desktop renderer's raw and softened rows, Float32 power
+scratch, and double-precision coordinates represent another 272,384 bytes.
+Together they account for 416.5 KiB of numeric storage. This excludes container overhead,
+transient frame snapshots, and the existing FFT history. At the same viewport,
+5-second and 30-second histories required the same cache capacity. The plugin
+keeps one additional softened matrix, up to 128 KiB, and a reference to its
+existing input snapshot.
+
+### Measured results on Apple M5 Pro
+
+Three paired trials alternated which revision ran first. Measurements began with
+full history and one second of warm-up, followed by four measured seconds.
+The fresh-process timer test used two warm-up and six measured seconds. CPU includes
+the renderer, browser or host, and graphics processes. Each row reports mean
+process CPU, mean per-trial p95 draw time, and mean end-of-trial working set.
+
+| Waterfall case | CPU ms/s, before → after | CPU change | p95 draw ms | Working set MiB |
+|---|---:|---:|---:|---:|
+| Electron, theme, 60 FPS | 316.1 → 285.8 | -9.6% | 3.27 → 2.07 | 738 → 741 |
+| Electron, heat, 60 FPS | 379.4 → 351.2 | -7.4% | 3.37 → 2.70 | 750 → 745 |
+| Electron, dense theme, 60 FPS | 358.8 → 329.0 | -8.3% | 4.20 → 2.70 | 879 → 896 |
+| Electron, display clock, 120 FPS | 400.8 → 382.6 | -4.6% | 2.17 → 1.27 | 696 → 700 |
+| Electron, fresh process, timer, 120 FPS | 407.1 → 417.5 | +2.5% | 2.17 → 1.40 | 660 → 610 |
+| WebKit, theme, 60 FPS | 452.7 → 437.4 | -3.4% | 4.33 → 4.00 | 634 → 730 |
+| WebKit, heat, 60 FPS | 580.7 → 578.9 | -0.3% | 5.00 → 4.33 | 742 → 744 |
+| WebKit, held snapshot, 60 redraws/s | 466.2 → 436.7 | -6.3% | 4.00 → 3.00 | 747 → 744 |
+
+The native read alone took 0.069 → 0.009 ms at 32 × 512 and 0.241 → 0.016 ms at
+64 × 512 (median of five trial medians). Its incremental whole-process effect was
+smaller. A native-only heat/60 timer repeat averaged 2.7% higher CPU at the
+same draw time, and a heat/120 display-clock comparison averaged 1.6% lower CPU.
+The larger renderer-only gains at 60 FPS were most consistent in the dense case.
+
+High-refresh results depended on pacing. The final desktop app's display-clock
+comparison used 4.6% less CPU at 120 FPS. Driving the same code with a timer
+in a fresh Electron process per trial used 2.5% more CPU on average, even as
+p95 draw time fell. Process working sets varied across page loads and include
+browser and graphics allocations.
+
+The initial plugin row-cache candidate used 2.8% more total CPU in heat mode.
+Caching heat indices and changing byte decoding failed to establish a repeatable
+improvement. The plugin therefore keeps its original wire decoder and uses
+snapshot identity for smoothing reuse. All 2,100 differential frame reads matched
+the baseline byte for byte, including the softened levels. All 16 Electron and
+20 WebKit pixel comparisons matched with populated histories, including delayed
+plugin responses and pause/resume. [Per-trial measurements](benchmarks/2026-11-27-waterfall/results.json)
+
+### Reproducing the waterfall comparison
+
+Build the baseline and candidate native addons with the same compiler and
+Electron headers. Supply the baseline binary from a separate checkout of
+`48289b0` and build the candidate at `native/build/Release/visualizer_dsp.node`.
+Use separate output directories for the measurements you want to retain.
+
+```sh
+node scripts/scope-rendering/run.mjs --waterfall-stage combined --baseline-native /path/to/baseline.node --output /tmp/waterfall-visual
+node scripts/scope-rendering/run.mjs --waterfall-stage combined --webkit --output /tmp/waterfall-webkit-visual
+node scripts/scope-rendering/run.mjs --waterfall-stage combined --baseline-native /path/to/baseline.node --benchmark --rounds 3 --seconds 4 --warmup 1 --output /tmp/waterfall-cpu
+node scripts/scope-rendering/summarize.mjs /tmp/waterfall-cpu/benchmark-results.json
+node scripts/scope-rendering/run.mjs --waterfall-stage renderer --webkit --benchmark --display-sync --filter '^waterfall-(theme-60|heat-60|held)$' --rounds 3 --seconds 4 --warmup 1 --output /tmp/waterfall-webkit-cpu
+node scripts/scope-rendering/compare-waterfall.mjs /tmp/waterfall-visual/baseline /path/to/baseline.node
+```
+
+`--waterfall-stage renderer` holds the baseline addon fixed. `--waterfall-stage native`
+holds the candidate renderer fixed. `--waterfall-stage combined` compares each
+renderer with its own addon. WebKit runs use the production plugin decoder and
+bridge with deterministic wire packets. They measure the WebView side of plugin
+rendering. JUCE encoding, DAW scheduling, and live capture are outside the fixture.
+For a comparison at the browser display refresh rate, add `--display-sync`
+and select a case with matching FPS, for example `--filter '^waterfall-theme-120$'`
+on a 120 Hz display. The runner verifies the achieved cadence.

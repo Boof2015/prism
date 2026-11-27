@@ -19,7 +19,7 @@ app.whenReady().then(async () => {
     const config = run.config
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#171a20}canvas{vertical-align:top}${manifest.fonts}</style></head><body><script>
       window.scopeRunConfig=${JSON.stringify(config)};
-      window.visualizerAPI=require(${JSON.stringify(manifest.native)});
+      window.visualizerAPI=require(${JSON.stringify(run.native ?? manifest.native)});
       for(const name of ['spectrum','oscilloscope','spectrogram','waveform','vectorscope','vumeter','lufsmeter']) window.visualizerAPI[name]?.reset();
       </script><script src=${JSON.stringify(run.bundle)}></script></body></html>`
     const htmlPath = path.join(manifest.output, 'fixture.html')
@@ -32,7 +32,8 @@ app.whenReady().then(async () => {
         while(performance.now()-start<${seconds * 1000}) {
           const now=performance.now(); intervals.push(now-previous);previous=now;
           window.scopeFixture.tick();costs.push(performance.now()-now);count++;
-          await new Promise(r=>setTimeout(r,Math.max(0,start+count*1000/${config.fps}-performance.now())));
+          if (${Boolean(config.displaySync)}) await new Promise(resolve=>requestAnimationFrame(resolve));
+          else await new Promise(r=>setTimeout(r,Math.max(0,start+count*1000/${config.fps}-performance.now())));
         }
         return {count,elapsed:performance.now()-start,p95FrameMs:intervals.sort((a,b)=>a-b)[Math.floor(intervals.length*.95)],
           p95DrawMs:costs.sort((a,b)=>a-b)[Math.floor(costs.length*.95)],...window.scopeFixture.state()};
@@ -40,6 +41,9 @@ app.whenReady().then(async () => {
       await animate(manifest.warmup ?? 2)
       const before = totals(), start = performance.now()
       value = await animate(manifest.seconds ?? 6)
+      if (config.displaySync && Math.abs(value.count * 1000 / value.elapsed - config.fps) > config.fps * 0.02) {
+        throw new Error(`Display cadence does not match the ${config.fps} FPS audio fixture`)
+      }
       const elapsed = performance.now() - start, after = totals()
       value.processes = after.map(p => ({ ...p, cpuMsPerSecond: ((p.seconds ?? NaN) -
         (before.find(b => b.pid === p.pid && b.created === p.created)?.seconds ?? 0)) * 1000000 / elapsed }))

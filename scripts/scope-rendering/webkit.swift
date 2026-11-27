@@ -68,7 +68,8 @@ final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
           while(performance.now()-start<\(seconds * 1000)) {
             const now=performance.now();intervals.push(now-previous);previous=now;
             window.scopeFixture.tick();costs.push(performance.now()-now);count++;
-            await new Promise(r=>setTimeout(r,Math.max(0,start+count*1000/\(fps)-performance.now())));
+            if (\(config["displaySync"] as? Bool ?? false)) await new Promise(r=>requestAnimationFrame(r));
+            else await new Promise(r=>setTimeout(r,Math.max(0,start+count*1000/\(fps)-performance.now())));
           }
           const result={count,elapsed:performance.now()-start,p95FrameMs:intervals.sort((a,b)=>a-b)[Math.floor(intervals.length*.95)],
             p95DrawMs:costs.sort((a,b)=>a-b)[Math.floor(costs.length*.95)],...window.scopeFixture.state()};
@@ -110,6 +111,11 @@ final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
             let run = runs[index]
             let id = run["id"] as! String, variant = run["variant"] as! String
             if benchmark {
+                if config["displaySync"] as? Bool == true, let count = result["count"] as? Int,
+                   let ms = result["elapsed"] as? Double, let fps = config["fps"] as? Int,
+                   abs(Double(count) * 1000 / ms - Double(fps)) > Double(fps) * 0.02 {
+                    fail("WebView cadence does not match the requested audio fixture: \(count) frames in \(ms) ms")
+                }
                 let elapsed = Date().timeIntervalSince(started)
                 let after = measuredProcesses().map { p -> [String: Any] in
                     var value = p
