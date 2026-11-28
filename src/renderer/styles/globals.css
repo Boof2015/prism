@@ -646,15 +646,19 @@ button.toolbar__version:focus-visible {
   -webkit-app-region: no-drag;
 }
 
+/* Height budget: the menu opens 35px down (below the 28px button), and the
+   rack can be 100px tall. Vertical with three options it must end by 121px;
+   at 120px and shorter the layout below keeps it within 100px. Keep the
+   gap, padding and option height in step with that test. */
 .toolbar__reposition-menu {
   position: absolute;
   top: 100%;
   right: 0;
-  margin-top: 6px;
+  margin-top: 4px;
   display: flex;
   flex-direction: column;
   min-width: 168px;
-  padding: 4px;
+  padding: 3px;
   background: var(--menu-bg);
   border: 1px solid var(--menu-border);
   border-radius: 9px;
@@ -664,10 +668,10 @@ button.toolbar__version:focus-visible {
 }
 
 .toolbar__reposition-option {
-  height: 28px;
+  height: 24px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--ui-font);

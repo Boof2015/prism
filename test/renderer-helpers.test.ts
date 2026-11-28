@@ -5361,6 +5361,36 @@ test('resolveMacWindowBlurMaterial selects neutral theme-aware macOS materials',
   assert.equal(resolveMacWindowBlurMaterial(false), 'content')
 })
 
+test('reposition menu fits the 100px rack and stays vertical only where three options fit', async () => {
+  const stylesSource = (await readFile(join(process.cwd(), 'src', 'renderer', 'styles', 'globals.css'), 'utf8')).replace(/\r\n/g, '\n')
+  const block = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const body = stylesSource.match(new RegExp(`^${escaped} \\{([\\s\\S]*?)\\n\\}`, 'm'))?.[1]
+    assert.ok(body, `missing ${selector}`)
+    return body
+  }
+  const px = (body: string, property: string): number => {
+    const value = body.match(new RegExp(`\\n  ${property}: ([\\d.]+)px;`))?.[1]
+    assert.ok(value, `missing ${property}`)
+    return Number(value)
+  }
+
+  const toolbar = block('.toolbar')
+  const button = block('.toolbar__icon-button')
+  const menu = block('.toolbar__reposition-menu')
+  const option = block('.toolbar__reposition-option')
+  const paddingTop = Number(toolbar.match(/\n {2}padding: ([\d.]+)px/)?.[1])
+  const buttonHeight = px(button, 'height')
+  // The menu hangs below the reposition button, which is centred in the toolbar.
+  const menuTop = paddingTop + (px(toolbar, 'min-height') - paddingTop - buttonHeight) / 2 + buttonHeight + px(menu, 'margin-top')
+  const chrome = 2 * px(menu, 'padding') + 2 // padding plus 1px borders
+  const rowHeight = px(option, 'height')
+
+  assert.ok(menuTop + chrome + 3 * rowHeight <= 121, 'three stacked options must fit just above the 120px breakpoint')
+  assert.ok(menuTop + chrome + 2 * rowHeight <= 100, 'two rows (short layout, or no docking option) must fit the 100px minimum')
+  assert.match(stylesSource, /@media \(max-height: 120px\) \{[\s\S]*?\.toolbar__reposition-menu:has\(> \.toolbar__docking-option\) \{[\s\S]*?grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);[\s\S]*?\.toolbar__reposition-menu > \.toolbar__docking-option \{\n {4}grid-column: 1 \/ -1;/)
+})
+
 test('Wayland window controls use native drag regions and omit unsupported reposition/geometry paths', async () => {
   const toolbarSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'Toolbar.tsx'), 'utf8')
   const appSource = await readFile(join(process.cwd(), 'src', 'renderer', 'App.tsx'), 'utf8')
