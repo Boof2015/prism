@@ -11,6 +11,7 @@ export interface WaterfallFrameRequest {
 
 /** Native history stays in the plugin; the webview retains only its latest plot. */
 export class BridgeWaterfallAnalyzer implements WaterfallNativeAnalyzer {
+  readonly retainsFrameSnapshots = true
   private revision = 0
   private ridges = 32
   private columns = 256

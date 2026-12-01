@@ -1,6 +1,6 @@
 import type { AstraIntegrationConfigMutation, AstraIntegrationPublicConfig } from './astra'
 
-export type NowPlayingProviderId = 'astra' | 'spotify' | 'tidal'
+export type NowPlayingProviderId = 'astra' | 'spotify' | 'tidal' | 'generic'
 export type NowPlayingPlaybackState = 'stopped' | 'playing' | 'paused' | 'loading'
 export type NowPlayingProviderConnectionState = 'disabled' | 'connecting' | 'connected' | 'error' | 'unavailable'
 export type NowPlayingControlCommand = 'play' | 'pause' | 'next' | 'previous'
@@ -43,12 +43,14 @@ export interface NowPlayingProviderConfigMap {
   astra: AstraIntegrationPublicConfig
   spotify: UnsupportedNowPlayingProviderConfig
   tidal: UnsupportedNowPlayingProviderConfig
+  generic: UnsupportedNowPlayingProviderConfig
 }
 
 export interface NowPlayingProviderConfigMutationMap {
   astra: AstraIntegrationConfigMutation
   spotify: UnsupportedNowPlayingProviderConfig
   tidal: UnsupportedNowPlayingProviderConfig
+  generic: UnsupportedNowPlayingProviderConfig
 }
 
 export interface NowPlayingProviderState {
@@ -60,6 +62,12 @@ export interface NowPlayingProviderState {
   isConfigured: boolean
   available: boolean
   supportsTransportControls: boolean
+  sourceApp?: { id: string; name: string } | null
+  supportedControls?: NowPlayingControlCommand[]
+}
+
+export function supportsNowPlayingCommand(state: NowPlayingProviderState | null | undefined, command: NowPlayingControlCommand): boolean {
+  return Boolean(state?.supportsTransportControls && (state.supportedControls?.includes(command) ?? true))
 }
 
 export type NowPlayingProviderStateMap = Record<NowPlayingProviderId, NowPlayingProviderState>
@@ -75,9 +83,18 @@ export interface NowPlayingState {
   onboardingRequired: boolean
 }
 
-export const NOW_PLAYING_PROVIDER_IDS: NowPlayingProviderId[] = ['astra', 'spotify', 'tidal']
+export const NOW_PLAYING_PROVIDER_IDS: NowPlayingProviderId[] = ['astra', 'spotify', 'tidal', 'generic']
 
 export const NOW_PLAYING_PROVIDER_DEFINITIONS: NowPlayingProviderDefinitionMap = {
+  generic: {
+    id: 'generic',
+    label: 'Other players',
+    description: 'Read playback from other apps and browser sessions through system media information.',
+    authMode: 'local',
+    available: true,
+    comingSoon: false,
+    supportsTransportControls: true,
+  },
   astra: {
     id: 'astra',
     label: 'Astra',

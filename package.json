@@ -1,6 +1,6 @@
 {
   "name": "prism",
-  "version": "0.4.0-beta",
+  "version": "0.5.0-beta",
   "description": "Open-source audio metering and visualization tool",
   "main": "./out/main/index.js",
   "scripts": {
@@ -23,6 +23,7 @@
     "test:capture-channel-selection-native": "node --test test/capture-channel-selection-native.test.mjs",
     "test:daw-bridge": "node scripts/run-daw-bridge-tests.mjs",
     "test:spotify-provider": "node scripts/run-mac-spotify-provider-tests.mjs",
+    "test:generic-provider": "node scripts/run-generic-media-provider-tests.mjs",
     "test:tidal-provider": "node scripts/run-tidal-provider-tests.mjs",
     "test:now-playing-ui": "node scripts/run-now-playing-ui-tests.mjs",
     "test:now-playing": "node scripts/run-now-playing-manager-tests.mjs",
@@ -31,6 +32,7 @@
     "test:secret-vault": "node scripts/run-secret-vault-tests.mjs",
     "test:window-state": "node scripts/run-window-state-tests.mjs",
     "test:desktop-integration": "node scripts/run-desktop-integration-tests.mjs",
+    "test:scope-rendering": "node scripts/run-scope-rendering-tests.mjs",
     "test:renderer-helpers": "node scripts/run-renderer-helper-tests.mjs",
     "test:waterfall-native": "node --test test/waterfall-native.test.mjs",
     "test:reference-tracks": "node scripts/run-reference-track-tests.mjs",

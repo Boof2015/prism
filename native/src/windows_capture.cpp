@@ -28,6 +28,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.ApplicationModel.h>
 #endif
 
 #include <algorithm>
@@ -1069,6 +1070,58 @@ Napi::Value WindowsMediaGetSupport(const Napi::CallbackInfo& info) {
     }
 }
 
+Napi::Object createWindowsMediaPayload(Napi::Env env,
+    const GlobalSystemMediaTransportControlsSession& session, const std::string& provider,
+    const std::string& sessionKey = std::string()) {
+    const auto playbackInfo = session.GetPlaybackInfo();
+    const auto timeline = session.GetTimelineProperties();
+    const auto mediaProperties = awaitMediaOperation(session.TryGetMediaPropertiesAsync());
+
+    const auto durationMs = std::max<int64_t>(
+        0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            timeline.EndTime() - timeline.StartTime())
+            .count());
+
+    // Position() is stamped at LastUpdatedTime(). Some players omit the timeline;
+    // never extrapolate from the default Windows epoch or clamp unknown duration to zero.
+    int64_t positionMs = std::max<int64_t>(0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(timeline.Position()).count());
+    if (playbackInfo.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing &&
+        timeline.LastUpdatedTime().time_since_epoch().count() > 0) {
+        positionMs += std::max<int64_t>(0,
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                winrt::clock::now() - timeline.LastUpdatedTime()).count());
+    }
+    if (durationMs > 0) positionMs = std::min(durationMs, positionMs);
+
+    Napi::Object payload = Napi::Object::New(env);
+    payload.Set(
+        "playbackStatus",
+        Napi::String::New(
+            env, playbackStatusToString(playbackInfo.PlaybackStatus())));
+    payload.Set("positionMs", Napi::Number::New(env, static_cast<double>(positionMs)));
+    payload.Set("durationMs", Napi::Number::New(env, static_cast<double>(durationMs)));
+    payload.Set("title", Napi::String::New(env, winrt::to_string(mediaProperties.Title())));
+    payload.Set("artist", Napi::String::New(env, winrt::to_string(mediaProperties.Artist())));
+    payload.Set(
+        "album", Napi::String::New(env, winrt::to_string(mediaProperties.AlbumTitle())));
+    payload.Set(
+        "sourceAppUserModelId",
+        Napi::String::New(env, winrt::to_string(session.SourceAppUserModelId())));
+
+    const std::string trackKey =
+        provider + "\n" + sessionKey + "\n" + winrt::to_string(session.SourceAppUserModelId()) + "\n" +
+        winrt::to_string(mediaProperties.Title()) + "\n" +
+        winrt::to_string(mediaProperties.Artist()) + "\n" + winrt::to_string(mediaProperties.AlbumTitle());
+    const std::string artworkDataUrl = getOrFetchThumbnail(provider, trackKey, mediaProperties);
+    payload.Set(
+        "artworkDataUrl",
+        artworkDataUrl.empty() ? env.Null() : Napi::String::New(env, artworkDataUrl));
+
+    return payload;
+}
+
 Napi::Value WindowsMediaGetPlaybackState(const Napi::CallbackInfo& info, const std::string& provider) {
     Napi::Env env = info.Env();
 
@@ -1085,53 +1138,7 @@ Napi::Value WindowsMediaGetPlaybackState(const Napi::CallbackInfo& info, const s
             return env.Null();
         }
 
-        const auto playbackInfo = session->GetPlaybackInfo();
-        const auto timeline = session->GetTimelineProperties();
-        const auto mediaProperties = awaitMediaOperation(session->TryGetMediaPropertiesAsync());
-
-        const auto durationMs = std::max<int64_t>(
-            0,
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                timeline.EndTime() - timeline.StartTime())
-                .count());
-
-        // Position() is stamped at LastUpdatedTime(). Some players omit the timeline;
-        // never extrapolate from the default Windows epoch or clamp unknown duration to zero.
-        int64_t positionMs = std::max<int64_t>(0,
-            std::chrono::duration_cast<std::chrono::milliseconds>(timeline.Position()).count());
-        if (playbackInfo.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing &&
-            timeline.LastUpdatedTime().time_since_epoch().count() > 0) {
-            positionMs += std::max<int64_t>(0,
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    winrt::clock::now() - timeline.LastUpdatedTime()).count());
-        }
-        if (durationMs > 0) positionMs = std::min(durationMs, positionMs);
-
-        Napi::Object payload = Napi::Object::New(env);
-        payload.Set(
-            "playbackStatus",
-            Napi::String::New(
-                env, playbackStatusToString(playbackInfo.PlaybackStatus())));
-        payload.Set("positionMs", Napi::Number::New(env, static_cast<double>(positionMs)));
-        payload.Set("durationMs", Napi::Number::New(env, static_cast<double>(durationMs)));
-        payload.Set("title", Napi::String::New(env, winrt::to_string(mediaProperties.Title())));
-        payload.Set("artist", Napi::String::New(env, winrt::to_string(mediaProperties.Artist())));
-        payload.Set(
-            "album", Napi::String::New(env, winrt::to_string(mediaProperties.AlbumTitle())));
-        payload.Set(
-            "sourceAppUserModelId",
-            Napi::String::New(env, winrt::to_string(session->SourceAppUserModelId())));
-
-        const std::string trackKey =
-            provider + "\n" + winrt::to_string(session->SourceAppUserModelId()) + "\n" +
-            winrt::to_string(mediaProperties.Title()) + "\n" +
-            winrt::to_string(mediaProperties.Artist()) + "\n" + winrt::to_string(mediaProperties.AlbumTitle());
-        const std::string artworkDataUrl = getOrFetchThumbnail(provider, trackKey, mediaProperties);
-        payload.Set(
-            "artworkDataUrl",
-            artworkDataUrl.empty() ? env.Null() : Napi::String::New(env, artworkDataUrl));
-
-        return payload;
+        return createWindowsMediaPayload(env, *session, provider);
     } catch (const winrt::hresult_error& error) {
         Napi::Error::New(
             env,
@@ -1202,6 +1209,179 @@ Napi::Value WindowsMediaSendControl(const Napi::CallbackInfo& info, const std::s
 Napi::Value WindowsMediaGetSpotifyPlaybackState(const Napi::CallbackInfo& info) {
     return WindowsMediaGetPlaybackState(info, "spotify");
 }
+
+// Retain the actual session object, not just its app ID: a restarted player or
+// another browser session must never receive a command intended for this one.
+struct GenericMediaContext {
+    // Keep COM initialized until all retained WinRT objects have been released.
+    ScopedRoInit apartment;
+    GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
+    GlobalSystemMediaTransportControlsSession session{nullptr};
+    uint64_t sequence = 0;
+    std::string token;
+    GenericMediaContext() {
+        if (!apartment.usable()) throw std::runtime_error(hresultMessage("RoInitialize", apartment.result()));
+    }
+};
+GenericMediaContext& genericMediaContext() {
+    static GenericMediaContext context;
+    return context;
+}
+
+bool sameMediaSession(const GlobalSystemMediaTransportControlsSession& left,
+    const GlobalSystemMediaTransportControlsSession& right) {
+    return left && right && left.as<IUnknown>().get() == right.as<IUnknown>().get();
+}
+
+bool isDedicatedMediaSession(const GlobalSystemMediaTransportControlsSession& session) {
+    const std::string id = toLowerAscii(winrt::to_string(session.SourceAppUserModelId()));
+    const auto separator = id.find_last_of("\\/");
+    const auto executable = separator == std::string::npos ? id : id.substr(separator + 1);
+    if (executable == "astra.exe" || executable == "astra" || executable == "spotify.exe" ||
+        executable == "spotify" || executable == "tidal.exe" || executable == "tidal") return true;
+    for (const auto* bundle : {"com.astra.musicplayer", "com.spotify.client", "com.tidal.desktop"}) {
+        const std::string helper = std::string(bundle) + ".helper";
+        if (id == bundle || id == helper || id.rfind(helper + ".", 0) == 0) return true;
+    }
+    if (id == "com.squirrel.astra.astra" || id == "com.squirrel.spotify.spotify" ||
+        id == "com.squirrel.tidal.tidal") return true;
+    return (id.rfind("spotifyab.spotifymusic_", 0) == 0 && id.size() > 8 && id.compare(id.size() - 8, 8, "!spotify") == 0) ||
+        (id.rfind("tidalmusicas.tidal_", 0) == 0 && id.size() > 6 && id.compare(id.size() - 6, 6, "!tidal") == 0);
+}
+
+const GlobalSystemMediaTransportControlsSessionManager& genericMediaManager() {
+    auto& context = genericMediaContext();
+    if (!context.manager) context.manager = awaitMediaOperation(GlobalSystemMediaTransportControlsSessionManager::RequestAsync());
+    return context.manager;
+}
+
+bool genericCommandEnabled(const GlobalSystemMediaTransportControlsSession& session, const std::string& command) {
+    const auto controls = session.GetPlaybackInfo().Controls();
+    if (command == "play") return controls.IsPlayEnabled();
+    if (command == "pause") return controls.IsPauseEnabled();
+    if (command == "next") return controls.IsNextEnabled();
+    if (command == "previous") return controls.IsPreviousEnabled();
+    return false;
+}
+
+std::string mediaAppName(const std::string& sourceId) {
+    try {
+        const auto app = winrt::Windows::ApplicationModel::AppInfo::GetFromAppUserModelId(winrt::to_hstring(sourceId));
+        if (app) {
+            const auto name = winrt::to_string(app.DisplayInfo().DisplayName());
+            if (!name.empty()) return name;
+        }
+    } catch (...) { /* Unpackaged apps may not expose AppInfo. */ }
+    const auto separator = sourceId.find_last_of("\\/");
+    std::string name = separator == std::string::npos ? sourceId : sourceId.substr(separator + 1);
+    if (name.size() > 4 && toLowerAscii(name.substr(name.size() - 4)) == ".exe") name.resize(name.size() - 4);
+    return name;
+}
+
+Napi::Value WindowsMediaGetGenericPlaybackState(const Napi::CallbackInfo& info) {
+    const auto env = info.Env();
+    try {
+        ScopedRoInit init;
+        if (!init.usable()) throw std::runtime_error(hresultMessage("RoInitialize", init.result()));
+        auto& context = genericMediaContext();
+        const auto& manager = genericMediaManager();
+        const auto current = manager.GetCurrentSession();
+        struct Candidate {
+            GlobalSystemMediaTransportControlsSession session;
+            std::string sourceId;
+            bool playing, retained, current;
+        };
+        std::vector<Candidate> candidates;
+        for (const auto& session : manager.GetSessions()) {
+            try {
+                if (isDedicatedMediaSession(session)) continue;
+                candidates.push_back({session, winrt::to_string(session.SourceAppUserModelId()),
+                    session.GetPlaybackInfo().PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+                    sameMediaSession(session, context.session), sameMediaSession(session, current)});
+            } catch (...) { /* A disconnected player must not break discovery. */ }
+        }
+        std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+            if (a.playing != b.playing) return a.playing;
+            if (a.retained != b.retained) return a.retained;
+            if (a.current != b.current) return a.current;
+            return a.sourceId < b.sourceId;
+        });
+        for (const auto& candidate : candidates) {
+            try {
+                const bool retained = sameMediaSession(candidate.session, context.session);
+                const auto token = retained ? context.token : "media-" + std::to_string(context.sequence + 1);
+                // Separate covers even when two sessions of one app report the same metadata.
+                const auto sessionKey = token + ":" + std::to_string(
+                    reinterpret_cast<uintptr_t>(candidate.session.as<IUnknown>().get()));
+                auto payload = createWindowsMediaPayload(env, candidate.session, "generic", sessionKey);
+                const auto title = payload.Get("title").As<Napi::String>().Utf8Value();
+                if (title.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+                Napi::Array controls = Napi::Array::New(env);
+                uint32_t index = 0;
+                for (const auto* command : {"play", "pause", "next", "previous"}) {
+                    if (genericCommandEnabled(candidate.session, command)) controls.Set(index++, Napi::String::New(env, command));
+                }
+                if (!retained) ++context.sequence;
+                context.token = token;
+                context.session = candidate.session;
+                payload.Set("sessionId", Napi::String::New(env, context.token));
+                payload.Set("sourceAppName", Napi::String::New(env, mediaAppName(candidate.sourceId)));
+                payload.Set("supportedControls", controls);
+                return payload;
+            } catch (...) { /* Try the next eligible session if metadata is inaccessible. */ }
+        }
+        context.session = nullptr;
+        context.token.clear();
+        return env.Null();
+    } catch (const winrt::hresult_error& error) {
+        genericMediaContext().manager = nullptr;
+        genericMediaContext().session = nullptr;
+        genericMediaContext().token.clear();
+        Napi::Error::New(env, winrtErrorMessage("Windows system media sessions", error)).ThrowAsJavaScriptException();
+    } catch (const std::exception& error) {
+        Napi::Error::New(env, error.what()).ThrowAsJavaScriptException();
+    }
+    return env.Null();
+}
+
+Napi::Value WindowsMediaSendGenericControl(const Napi::CallbackInfo& info) {
+    const auto env = info.Env();
+    if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
+        Napi::TypeError::New(env, "Expected a media session ID and control command.").ThrowAsJavaScriptException();
+        return env.Null();
+    }
+    try {
+        ScopedRoInit init;
+        if (!init.usable()) throw std::runtime_error(hresultMessage("RoInitialize", init.result()));
+        auto& context = genericMediaContext();
+        if (!context.session || info[0].As<Napi::String>().Utf8Value() != context.token) {
+            throw std::runtime_error("The selected media session has changed. Try again.");
+        }
+        bool present = false;
+        for (const auto& session : genericMediaManager().GetSessions()) {
+            if (sameMediaSession(session, context.session)) { present = true; break; }
+        }
+        if (!present || isDedicatedMediaSession(context.session)) {
+            context.session = nullptr;
+            context.token.clear();
+            throw std::runtime_error("The selected media session has disappeared.");
+        }
+        const auto command = info[1].As<Napi::String>().Utf8Value();
+        if (!genericCommandEnabled(context.session, command)) throw std::runtime_error("This player does not support that playback command.");
+        bool accepted = false;
+        if (command == "play") accepted = awaitMediaOperation(context.session.TryPlayAsync());
+        else if (command == "pause") accepted = awaitMediaOperation(context.session.TryPauseAsync());
+        else if (command == "next") accepted = awaitMediaOperation(context.session.TrySkipNextAsync());
+        else if (command == "previous") accepted = awaitMediaOperation(context.session.TrySkipPreviousAsync());
+        if (!accepted) throw std::runtime_error("The player did not accept the playback command.");
+        return Napi::Boolean::New(env, true);
+    } catch (const winrt::hresult_error& error) {
+        Napi::Error::New(env, winrtErrorMessage("Windows system media control", error)).ThrowAsJavaScriptException();
+    } catch (const std::exception& error) {
+        Napi::Error::New(env, error.what()).ThrowAsJavaScriptException();
+    }
+    return env.Null();
+}
 Napi::Value WindowsMediaGetTidalPlaybackState(const Napi::CallbackInfo& info) {
     return WindowsMediaGetPlaybackState(info, "tidal");
 }
@@ -1228,6 +1408,8 @@ void RegisterWindowsMedia(Napi::Env env, Napi::Object exports) {
         Napi::Function::New(env, WindowsMediaSendSpotifyControl));
     mediaExports.Set("getTidalPlaybackState", Napi::Function::New(env, WindowsMediaGetTidalPlaybackState));
     mediaExports.Set("sendTidalControl", Napi::Function::New(env, WindowsMediaSendTidalControl));
+    mediaExports.Set("getGenericPlaybackState", Napi::Function::New(env, WindowsMediaGetGenericPlaybackState));
+    mediaExports.Set("sendGenericControl", Napi::Function::New(env, WindowsMediaSendGenericControl));
     exports.Set("windowsMedia", mediaExports);
 }
 #endif

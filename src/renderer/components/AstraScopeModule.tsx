@@ -1,6 +1,6 @@
 import { getLocalAvailabilityDetail } from '../utils/localNowPlaying'
 import { useEffect, useMemo, useState, type CSSProperties, type JSX } from 'react'
-import type { NowPlayingProviderId } from '../../types/nowPlaying'
+import { supportsNowPlayingCommand, type NowPlayingProviderId } from '../../types/nowPlaying'
 import type { ScopeSettings } from '../../types/settings'
 import type { ResolvedNowPlayingTheme } from '../../types/theme'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
@@ -55,6 +55,16 @@ function getFallbackTitle(
 ): string {
   if (connectionState === null) {
     return 'Nothing playing'
+  }
+
+  if (providerId === 'generic') {
+    switch (connectionState) {
+      case 'disabled': return 'Nothing playing'
+      case 'connecting': return 'Checking other players'
+      case 'error': return 'System media connection failed'
+      case 'unavailable': return 'System media unavailable'
+      case 'connected': return 'Nothing playing'
+    }
   }
 
   if (providerId === 'tidal') {
@@ -119,6 +129,13 @@ function getFallbackDetail(
 ): string {
   if (connectionState === null) {
     return ''
+  }
+
+  if (providerId === 'generic') {
+    if (connectionState === 'unavailable' || connectionState === 'error') return getLocalAvailabilityDetail(platform, providerId)
+    return platform === 'darwin'
+      ? 'Start playback in another app so it appears in macOS Now Playing. Track information only.'
+      : 'Start playback in another app or browser that supports system media controls.'
   }
 
   if (providerId === 'tidal') {
@@ -342,7 +359,7 @@ export default function AstraScopeModule({
               />
             ) : (
               <div className="astra-scope__cover astra-scope__cover--fallback" aria-hidden="true">
-                <span>A</span>
+                <span>{displayProviderId === 'generic' ? '♫' : 'A'}</span>
               </div>
             )}
           </div>
@@ -390,7 +407,7 @@ export default function AstraScopeModule({
                 <button
                   type="button"
                   className="astra-scope__control astra-scope__control--transport"
-                  disabled={!currentTrack || isSendingControl || !providerState?.supportsTransportControls}
+                  disabled={!currentTrack || isSendingControl || !supportsNowPlayingCommand(providerState, 'previous')}
                   onClick={() => {
                     void sendControl('previous')
                   }}
@@ -404,7 +421,7 @@ export default function AstraScopeModule({
                 <button
                   type="button"
                   className="astra-scope__control astra-scope__control--transport astra-scope__control--transport-primary"
-                  disabled={!currentTrack || isSendingControl || !providerState?.supportsTransportControls}
+                  disabled={!currentTrack || isSendingControl || !supportsNowPlayingCommand(providerState, toggleCommand)}
                   onClick={() => {
                     void sendControl(toggleCommand)
                   }}
@@ -418,7 +435,7 @@ export default function AstraScopeModule({
                 <button
                   type="button"
                   className="astra-scope__control astra-scope__control--transport"
-                  disabled={!currentTrack || isSendingControl || !providerState?.supportsTransportControls}
+                  disabled={!currentTrack || isSendingControl || !supportsNowPlayingCommand(providerState, 'next')}
                   onClick={() => {
                     void sendControl('next')
                   }}

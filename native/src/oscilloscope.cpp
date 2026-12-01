@@ -1,8 +1,92 @@
 #include "oscilloscope.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace Visualizer {
+
+OscilloscopeTriggerHistory::OscilloscopeTriggerHistory()
+    : raw_(capacity), filtered_(capacity), blocks_(capacity / blockSize) {
+    tune(200.0f, 48000.0f);
+}
+
+void OscilloscopeTriggerHistory::restore(const DSP::FIRFilter& design, uint64_t samplesSinceTune, size_t position) {
+    scratch_ = design;
+    const size_t taps = design.getTapCount();
+    // A whole turn overwrites every delay slot. Skip obsolete whole turns so
+    // both the physical samples and the next write index match the eager FIR.
+    const size_t count = samplesSinceTune < taps ? static_cast<size_t>(samplesSinceTune)
+                                                : taps + static_cast<size_t>(samplesSinceTune % taps);
+    const size_t start = (position + capacity - count) % capacity;
+    const size_t first = std::min(count, capacity - start);
+    scratch_.advance(raw_.data() + start, first);
+    scratch_.advance(raw_.data(), count - first);
+}
+
+void OscilloscopeTriggerHistory::filterBlock(size_t index) {
+    auto& block = blocks_[index];
+    if (!block.design) return;
+    const size_t start = index * blockSize;
+    restore(*block.design, block.samplesSinceTune, start + block.begin);
+    for (size_t i = start + block.begin; i < start + block.end; ++i) {
+        filtered_[i] = scratch_.process(raw_[i]);
+    }
+    block.design.reset();
+}
+
+void OscilloscopeTriggerHistory::tune(float pitch, float sampleRate) {
+    if (design_) {
+        // Finish the old part if the new tuning begins inside a block.
+        if (writePos_ % blockSize != 0) filterBlock(writePos_ / blockSize);
+        restore(*design_, samplesSinceTune_, writePos_);
+    }
+    scratch_.designBandpass(pitch, pitch * 0.1f, sampleRate, 60.0f);
+    design_ = std::make_shared<const DSP::FIRFilter>(scratch_);
+    samplesSinceTune_ = 0;
+    silenceStart_ = 0;
+}
+
+void OscilloscopeTriggerHistory::push(const float* input, size_t count) {
+    static constexpr float zeros[blockSize] = {};
+    while (count > 0) {
+        const size_t offset = writePos_ % blockSize;
+        const size_t part = std::min(count, blockSize - offset);
+        auto& block = blocks_[writePos_ / blockSize];
+        if (offset == 0 || !block.design) {
+            block.design = design_;
+            block.samplesSinceTune = samplesSinceTune_;
+            block.begin = offset;
+        }
+        block.end = offset + part;
+        std::copy_n(input, part, raw_.data() + writePos_);
+        writePos_ = (writePos_ + part) % capacity;
+        samplesSinceTune_ += part;
+        if (std::memcmp(input, zeros, part * sizeof(float)) != 0) silenceStart_ = samplesSinceTune_;
+        input += part;
+        count -= part;
+    }
+}
+
+bool OscilloscopeTriggerHistory::entireHistorySilent() const {
+    // Once zeros have displaced both the FIR delay and the visible ring, no
+    // retained sample can be the negative side of a rising zero crossing.
+    return samplesSinceTune_ - silenceStart_ >= OSCILLOSCOPE_BUFFER_SIZE + design_->getTapCount();
+}
+
+float OscilloscopeTriggerHistory::sampleAtAge(size_t age) {
+    const size_t position = (writePos_ + capacity - age) % capacity;
+    const size_t index = position / blockSize;
+    if (blocks_[index].design) filterBlock(index);
+    return filtered_[position];
+}
+
+void OscilloscopeTriggerHistory::reset(float sampleRate) {
+    // A scope reset retunes the live FIR with its existing delay samples.
+    tune(200.0f, sampleRate);
+    for (auto& block : blocks_) block.design.reset();
+    std::fill(filtered_.begin(), filtered_.end(), 0.0f);
+    writePos_ = 0;
+}
 
 Oscilloscope::Oscilloscope()
     : sampleRate_(48000.0f)
@@ -14,14 +98,6 @@ Oscilloscope::Oscilloscope()
     , smoothedPitch_(200.0f)
     , latestDetectedPitch_(0.0f)
     , pitchSamplesProcessed_(0) {
-
-    // Initialize circular buffers
-    circularBuffer_.resize(OSCILLOSCOPE_BUFFER_SIZE, 0.0f);
-    filteredBuffer_.resize(OSCILLOSCOPE_BUFFER_SIZE, 0.0f);
-
-    // Initialize FIR bandpass filter centered at 200Hz with 10% bandwidth (20Hz)
-    // Tight bandwidth removes harmonics, leaving only ONE rising zero crossing per period
-    bandpassFilter_.designBandpass(200.0f, 20.0f, sampleRate_, 60.0f);
 
     // Initialize high shelf for pitch analysis (-3dB at 400Hz, Q=0.71)
     // Reduces high frequency interference with pitch detection
@@ -44,8 +120,7 @@ Oscilloscope::Oscilloscope()
 void Oscilloscope::setSampleRate(float sampleRate) {
     sampleRate_ = sampleRate;
     // Redesign filter with new sample rate (10% bandwidth)
-    float bandwidth = lastFilterPitch_ * 0.1f;
-    bandpassFilter_.designBandpass(lastFilterPitch_, bandwidth, sampleRate_, 60.0f);
+    triggerHistory_.tune(lastFilterPitch_, sampleRate_);
     // Update high shelf for new sample rate
     pitchAnalysisShelf_.setHighShelf(400.0f, sampleRate_, -3.0f, 0.71f);
 
@@ -67,16 +142,15 @@ void Oscilloscope::setDisplaySamples(int samples) {
     displaySamples_ = std::clamp(samples, 64, static_cast<int>(OSCILLOSCOPE_BUFFER_SIZE - 1));
 }
 
+float Oscilloscope::triggerSample(size_t position) {
+    const size_t age = 1 + (writePos_ + OSCILLOSCOPE_BUFFER_SIZE - 1 - position) % OSCILLOSCOPE_BUFFER_SIZE;
+    return triggerHistory_.sampleAtAge(age);
+}
+
 // Push samples into circular buffer (called from AudioWorklet)
 void Oscilloscope::pushSamples(const float* samples, size_t count) {
+    triggerHistory_.push(samples, count);
     for (size_t i = 0; i < count; i++) {
-        // Store raw sample
-        circularBuffer_[writePos_] = samples[i];
-
-        // Apply FIR bandpass filter and store filtered sample
-        // Linear-phase filter provides consistent zero crossings
-        filteredBuffer_[writePos_] = bandpassFilter_.process(samples[i]);
-
         // Tracking path: cascaded lowpass only
         float displaySample = displayLowpass1_.process(samples[i]);
         displaySample = displayLowpass2_.process(displaySample);
@@ -90,24 +164,20 @@ void Oscilloscope::pushSamples(const float* samples, size_t count) {
     }
 }
 
-// Update filtered buffer from circular buffer (for backwards compatibility)
-void Oscilloscope::updateFiltered() {
-    // This is called when using snapshot mode - filter is applied in pushSamples for continuous mode
-}
-
 // Find trigger by searching BACKWARDS from target position
 // With tight bandpass filter (10% bandwidth), there's only ONE rising zero crossing per period
 // So we simply take the FIRST valid crossing found - no phase tracking needed
 float Oscilloscope::findTriggerBackwards(size_t target, size_t range) {
+    if (triggerHistory_.entireHistorySilent()) return -1.0f;
     float periodSamples = sampleRate_ / smoothedPitch_;
 
     // Search backwards from target to find FIRST rising zero crossing
+    float currVal = triggerSample(target);
     for (size_t i = 0; i < range && i < OSCILLOSCOPE_BUFFER_SIZE; i++) {
         size_t pos = (target + OSCILLOSCOPE_BUFFER_SIZE - i) % OSCILLOSCOPE_BUFFER_SIZE;
         size_t prev = (pos + OSCILLOSCOPE_BUFFER_SIZE - 1) % OSCILLOSCOPE_BUFFER_SIZE;
 
-        float prevVal = filteredBuffer_[prev];
-        float currVal = filteredBuffer_[pos];
+        float prevVal = triggerSample(prev);
 
         // Rising zero crossing
         if (prevVal < 0.0f && currVal >= 0.0f) {
@@ -121,7 +191,7 @@ float Oscilloscope::findTriggerBackwards(size_t target, size_t range) {
             float peakAfter = 0.0f;
             for (size_t j = 0; j < lookAhead; j++) {
                 size_t checkPos = (pos + j) % OSCILLOSCOPE_BUFFER_SIZE;
-                float val = std::abs(filteredBuffer_[checkPos]);
+                float val = std::abs(triggerSample(checkPos));
                 if (val > peakAfter) peakAfter = val;
             }
 
@@ -132,6 +202,7 @@ float Oscilloscope::findTriggerBackwards(size_t target, size_t range) {
                 return static_cast<float>(prev) + t;
             }
         }
+        currVal = prevVal;
     }
 
     return -1.0f;  // No crossing found
@@ -190,8 +261,7 @@ OscilloscopeResult Oscilloscope::process() {
         // Redesign FIR bandpass filter if pitch changed significantly (>10%)
         // This keeps the filter centered on the fundamental for stable trigger
         if (std::abs(smoothedPitch_ - lastFilterPitch_) / lastFilterPitch_ > 0.1f) {
-            float bandwidth = smoothedPitch_ * 0.1f;  // 10% of center freq (tight = single zero crossing)
-            bandpassFilter_.designBandpass(smoothedPitch_, bandwidth, sampleRate_, 60.0f);
+            triggerHistory_.tune(smoothedPitch_, sampleRate_);
             lastFilterPitch_ = smoothedPitch_;
         }
     }
@@ -201,7 +271,7 @@ OscilloscopeResult Oscilloscope::process() {
     // We search backwards from (writePos - displaySamples - firDelay) to find a rising zero crossing
     float periodSamples = sampleRate_ / smoothedPitch_;
     size_t samples = static_cast<size_t>(displaySamples_);
-    size_t firDelay = bandpassFilter_.getDelay();
+    size_t firDelay = triggerHistory_.getDelay();
 
     // Target: look back from current write position by display window size AND FIR delay
     // This ensures we're searching in the correct region where filtered data is valid
@@ -219,7 +289,7 @@ OscilloscopeResult Oscilloscope::process() {
     if (zeroCross >= 0.0f) {
         // Apply FIR filter delay compensation
         // The filtered signal is delayed by order/2 samples relative to raw signal
-        size_t firDelay = bandpassFilter_.getDelay();
+        size_t firDelay = triggerHistory_.getDelay();
 
         // The trigger index is where we start reading raw samples for display
         // Compensate for filter delay so trigger aligns with raw audio
@@ -317,8 +387,7 @@ void Oscilloscope::reset() {
     lastFilterPitch_ = 200.0f;
     pitchSamplesProcessed_ = 0;  // Reset warmup counter for fast convergence on next use
 
-    // Redesign filter to default 200Hz (reset() only clears delay line, not coefficients)
-    bandpassFilter_.designBandpass(200.0f, 20.0f, sampleRate_, 60.0f);
+    triggerHistory_.reset(sampleRate_);
     pitchAnalysisShelf_.reset();
 
     // Reset display and pitch detection filters
@@ -329,8 +398,6 @@ void Oscilloscope::reset() {
     pitchLowpass2_.reset();
 
     // Clear buffers
-    std::fill(circularBuffer_.begin(), circularBuffer_.end(), 0.0f);
-    std::fill(filteredBuffer_.begin(), filteredBuffer_.end(), 0.0f);
     std::fill(displayBuffer_.begin(), displayBuffer_.end(), 0.0f);
     std::fill(visualBuffer_.begin(), visualBuffer_.end(), 0.0f);
 }

@@ -103,6 +103,7 @@ export interface OscilloscopeModule {
 
 export interface SpectrumModule {
   hasSpectrumData(): boolean;
+  setAnalysisOutputs?(sideLine: boolean, channelMax: boolean): void;
   setReferenceEnabled(enabled: boolean): void;
   getReferenceLevel(): SpectrumReferenceLevel;
   setFFTSize(size: number): void;

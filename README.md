@@ -359,9 +359,21 @@ The TUI build downloads the pinned FTXUI source through CMake. Linux also requir
 
 `npm run build:plugins` compiles the DAW plugins locally. `npm run install:plugins` copies the built files, requesting Windows UAC only for the protected copy; macOS/Linux default to user plugin folders. `npm run dist` builds and stages the complete plugin set before packaging on the current OS (the Linux AppImage remains app-only). See [`plugin/README.md`](plugin/README.md) for prerequisites and options.
 
-## Astra Integration
+## Now Playing
+
+Prism can show track information from Astra, Spotify, TIDAL, and **Other players**. Drag their rows in **Now Playing** settings to set priority. Playing sources take precedence over paused sources; the saved order decides between sources with the same playback priority. Existing saved orders are preserved, with Other players appended last.
+
+**Other players** automatically reads apps and browser sessions exposed through system media information, without account setup. Astra, Spotify, and TIDAL desktop apps use their dedicated entries. Windows and Linux support the playback commands advertised by the selected player. On Linux, Prism needs `gdbus`, access to the desktop session bus, and players with MPRIS support.
+
+On macOS, Other players shows metadata for the current system Now Playing app, including artwork and progress when supplied. Playback controls remain in the source app. This uses the same macOS media reader as TIDAL and depends on OS compatibility; when a dedicated app owns system Now Playing, Other players is idle. Players that do not publish OS media sessions cannot be discovered. Use **Retry** after restoring system media access.
+
+### Astra Integration
 
 Prism can optionally connect to [Astra](https://github.com/Boof2015/astra) through its local API to show currently playing music, cover art, track information, and playback controls alongside your scopes.
+
+In Astra, open **Settings → Integrations → Local API**, enable the API, and copy its endpoint and API key. In Prism’s **Now Playing** settings, expand **Astra**, paste the endpoint into **API URL** and the key into **API Token**, then save. The full copied link (including `/v2/capabilities`) works directly; a server address such as `http://127.0.0.1:38401` also works. Previously saved endpoint links are normalized automatically.
+
+Prism uses API v2 when available and automatically falls back to v1 for older Astra releases. Enable playback controls in Astra’s Local API settings to use Prism’s transport buttons; v2 connections with observation permission alone still show track information and artwork. API tokens are stored securely.
 
 Prism does not require Astra and works as a standalone application.
 

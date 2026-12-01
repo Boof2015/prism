@@ -111,3 +111,41 @@ test('silence and invalid samples stay finite and waterfall does not change Spec
   assert.deepEqual(spectrum.getChannelMaxMagnitudes(), spectrumBefore)
   assert.throws(() => waterfall.processStereo(new Float64Array(10), new Float32Array(10)), /Float32Array/)
 })
+
+test('warm projections match fresh projections across wrap, reconfiguration and restarts', () => {
+  // Reading another width forces the single projection grid and its rows to be rebuilt.
+  function compare(ridges, columns) {
+    const warm = waterfall.getFrame(ridges, columns)
+    waterfall.getFrame(ridges, columns === 2 ? 3 : 2)
+    const fresh = waterfall.getFrame(ridges, columns)
+    assert.deepEqual(warm, fresh)
+    if (warm.levels.length) {
+      warm.levels.fill(12)
+      warm.frequencies.fill(1)
+      assert.deepEqual(waterfall.getFrame(ridges, columns), fresh, 'returned snapshots own their data')
+    }
+  }
+  configure({ historySeconds: 1, sampleRate: 44101 })
+  const audio = tone(44101, 733, 0.5, 44101)
+  for (let repeat = 0; repeat < 4; repeat++) {
+    for (let i = 0; i < audio.length; i += 613) {
+      const chunk = audio.subarray(i, i + 613)
+      waterfall.processStereo(chunk, chunk)
+      compare(64, 128)
+    }
+  }
+  let config = { ...defaults, historySeconds: 1, sampleRate: 44101 }
+  for (const change of [{ scaleMode: 'mel' }, { tiltDbPerOctave: 6 }, { minFrequency: 45 },
+    { maxFrequency: 9000 }, { smoothing: 0.8 }, { historySeconds: 7 }, { historySeconds: 1 }]) {
+    config = { ...config, ...change }
+    waterfall.configure(config)
+    compare(32, 128)
+  }
+  waterfall.reset()
+  push(tone(44101 * 4, 221, 0.4, 44101))
+  compare(32, 128)
+  waterfall.configure({ ...config, fftSize: 4096 })
+  compare(16, 512)
+  push(audio)
+  compare(16, 512)
+})

@@ -5,13 +5,13 @@ import type { WindowBounds } from '../../types/popout'
 import ScopeModule from './ScopeModule'
 import { buildAnalyzerGridTemplateColumns } from '../analyzerLayout'
 import { audioRouter } from '../audio/AudioRouter'
-import { usePerformanceStore } from '../stores/performanceStore'
-import { FrameScheduler } from '../visualizers/frameScheduler'
+import type { FrameScheduler } from '../visualizers/frameScheduler'
 import { getRendererWindowCapabilities } from '../windowCapabilities'
 import { getScopePopoutMinWidth } from '../../shared/scopeSizing'
 import type { LinkedAnalysisMessage, LinkedAnalysisProbe } from '../../types/analysis'
 
 interface StripProps {
+  frameScheduler: FrameScheduler
   onMeasurementActiveChange?: (active: boolean) => void
   linkedAnalysisEnabled?: boolean
   linkedAnalysisProbe?: LinkedAnalysisProbe | null
@@ -19,6 +19,7 @@ interface StripProps {
 }
 
 export default function Strip({
+  frameScheduler,
   onMeasurementActiveChange,
   linkedAnalysisEnabled = false,
   linkedAnalysisProbe = null,
@@ -31,9 +32,6 @@ export default function Strip({
   const moveDockedScope = useSettingsStore((s) => s.moveDockedScope)
   const setScopeWidthWeight = useSettingsStore((s) => s.setScopeWidthWeight)
   const popOutScope = useSettingsStore((s) => s.popOutScope)
-  const frameTarget = usePerformanceStore((s) => s.frameTarget)
-  const setDockedRenderFps = usePerformanceStore((s) => s.setDockedRenderFps)
-  const frameScheduler = useMemo(() => new FrameScheduler({ frameTarget }), [])
   const stripRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const scopeRefs = useRef<Partial<Record<ScopeKind, HTMLDivElement | null>>>({})
@@ -52,21 +50,6 @@ export default function Strip({
     if (!gridTemplateColumns) return undefined
     return { gridTemplateColumns } as CSSProperties
   }, [gridTemplateColumns])
-
-  useEffect(() => {
-    frameScheduler.setFrameTarget(frameTarget)
-  }, [frameScheduler, frameTarget])
-
-  useEffect(() => {
-    const unsubscribe = frameScheduler.subscribeToActualFps((fps) => {
-      setDockedRenderFps(fps)
-    })
-
-    return () => {
-      unsubscribe()
-      setDockedRenderFps(0)
-    }
-  }, [frameScheduler, setDockedRenderFps])
 
   const updateHandleOffsets = useCallback((): void => {
     if (dockedScopes.length < 2) {

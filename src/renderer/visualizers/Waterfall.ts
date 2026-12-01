@@ -7,7 +7,7 @@ import type { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 import { parseColorToRgba } from '../utils/color'
 import { normalizeHeatDb } from './heatScale'
-import { softenWaterfallSpectra, waterfallRidgeHeight, waterfallPlotLayout } from './waterfallPlot'
+import { WaterfallRowCache, WaterfallSnapshotCache, waterfallRidgeHeight, waterfallPlotLayout } from './waterfallPlot'
 
 export interface WaterfallDataSource extends VisualizerSessionSource {
   getPendingWaterfallSamples(): WaterfallAudioChunk[]
@@ -55,6 +55,11 @@ export class Waterfall {
   private configKey = ''
   private lastSequence: number | undefined
   private sessionActive = false
+  private readonly plotCache: WaterfallRowCache | WaterfallSnapshotCache
+  private xs: number[] = []
+  private ys = new Float64Array(0)
+  private plotLeft = 0
+  private plotRight = 0
   private palette: string[]
 
   constructor(private readonly canvas: HTMLCanvasElement, options: WaterfallOptions = {}) {
@@ -67,6 +72,7 @@ export class Waterfall {
     this.palette = heatPalette(this.options.heatColors)
     this.source = options.dataSource ?? defaultSource
     this.analyzer = options.nativeAnalyzer ?? nativeWaterfall
+    this.plotCache = this.analyzer.retainsFrameSnapshots ? new WaterfallSnapshotCache() : new WaterfallRowCache()
     this.loop = new VisualizerFrameLoop({ frameScheduler: options.frameScheduler, shouldRun: () => this.sessionActive && this.source.isPlaying(), onFrame: this.draw })
     this.attachSession()
   }
@@ -210,14 +216,29 @@ export class Waterfall {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
     const left = o.showGrid && width >= 240 ? 36 : 12, right = width - 12
-    const levels = softenWaterfallSpectra(frame)
-    const xs = Array.from({ length: frame.columns }, (_, i) => left + i / (frame.columns - 1) * (right - left))
+    // The plugin bridge can hold a snapshot through redraws and resize. Row
+    // matching pays off on desktop, where each read allocates a new snapshot.
+    const levelsByRow = this.plotCache instanceof WaterfallRowCache
+      ? this.plotCache.getRows(frame) : this.plotCache.getLevels(frame)
+    const snapshot = !Array.isArray(levelsByRow)
+    if (frame.columns !== this.xs.length || left !== this.plotLeft || right !== this.plotRight) {
+      this.plotLeft = left
+      this.plotRight = right
+      this.xs = Array.from({ length: frame.columns }, (_, x) => left + x / (frame.columns - 1) * (right - left))
+      if (!snapshot && this.ys.length !== frame.columns) this.ys = new Float64Array(frame.columns)
+    }
+    const xs = this.xs
     ctx.lineWidth = 1
     ctx.lineJoin = 'round'
     for (let ridge = frame.ages.length - 1; ridge >= 0; --ridge) {
       const depth = Math.min(1, frame.ages[ridge] / o.historySeconds)
       const baseline = layout.bottom - depth * layout.historyHeight
-      const ys = xs.map((_, column) => baseline - waterfallRidgeHeight(levels[ridge * frame.columns + column], layout.amplitude))
+      const levels = snapshot ? levelsByRow : levelsByRow[ridge]
+      const offset = snapshot ? ridge * frame.columns : 0
+      const ys = snapshot ? xs.map((_, x) => baseline - waterfallRidgeHeight(levels[offset + x], layout.amplitude)) : this.ys
+      if (!snapshot) {
+        for (let x = 0; x < xs.length; ++x) ys[x] = baseline - waterfallRidgeHeight(levels[x], layout.amplitude)
+      }
       const path = new Path2D()
       path.moveTo(xs[0], ys[0])
       for (let x = 1; x < xs.length; x++) path.lineTo(xs[x], ys[x])
@@ -237,7 +258,7 @@ export class Waterfall {
         // Batch similarly colored segments to avoid a canvas stroke per FFT column.
         const coloredPaths: Array<Path2D | undefined> = new Array(64)
         for (let x = 1; x < xs.length; ++x) {
-          const db = (levels[ridge * frame.columns + x - 1] + levels[ridge * frame.columns + x]) / 2
+          const db = (levels[offset + x - 1] + levels[offset + x]) / 2
           const colorIndex = Math.min(63, Math.floor(normalizeHeatDb(db) * 64))
           const coloredPath = coloredPaths[colorIndex] ??= new Path2D()
           coloredPath.moveTo(xs[x - 1], ys[x - 1])

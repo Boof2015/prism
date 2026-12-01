@@ -13,9 +13,7 @@ interface PersistedPerformanceState {
 
 interface PerformanceState {
   frameTarget: VisualizerFrameTarget
-  dockedRenderFps: number
   setFrameTarget: (target: VisualizerFrameTarget) => void
-  setDockedRenderFps: (fps: number) => void
 }
 
 interface StorageLike {
@@ -72,7 +70,6 @@ const storedPreferences = loadPerformancePreferences()
 
 export const usePerformanceStore = create<PerformanceState>((set) => ({
   frameTarget: storedPreferences.frameTarget,
-  dockedRenderFps: 0,
 
   setFrameTarget: (target: VisualizerFrameTarget) => {
     persistPerformancePreferences(target)
@@ -80,14 +77,6 @@ export const usePerformanceStore = create<PerformanceState>((set) => ({
     set((state) => {
       if (state.frameTarget === target) return state
       return { ...state, frameTarget: target }
-    })
-  },
-
-  setDockedRenderFps: (fps: number) => {
-    const nextFps = Number.isFinite(fps) && fps > 0 ? fps : 0
-    set((state) => {
-      if (state.dockedRenderFps === nextFps) return state
-      return { ...state, dockedRenderFps: nextFps }
     })
   },
 }))

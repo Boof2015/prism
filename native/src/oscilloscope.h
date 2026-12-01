@@ -3,6 +3,7 @@
 #include "dsp_utils.h"
 #include <vector>
 #include <cstdint>
+#include <memory>
 
 namespace Visualizer {
 
@@ -14,6 +15,41 @@ struct OscilloscopeResult {
 
 // Circular buffer size (same as pulse-visualizer)
 constexpr size_t OSCILLOSCOPE_BUFFER_SIZE = 32768;
+
+// Retain raw input and compute the FIR outputs the trigger search actually reads.
+class OscilloscopeTriggerHistory {
+public:
+    OscilloscopeTriggerHistory();
+    void tune(float pitch, float sampleRate);
+    void push(const float* input, size_t count);
+    float sampleAtAge(size_t age); // 1 is the newest sample, OSCILLOSCOPE_BUFFER_SIZE the oldest.
+    size_t getDelay() const { return design_->getDelay(); }
+    bool entireHistorySilent() const;
+    void reset(float sampleRate);
+
+private:
+    static constexpr size_t blockSize = 32;
+    // Reading the oldest visible block can require two more turns of the FIR delay line.
+    static constexpr size_t historyBlocks = (2 * (DSP::FIRFilter::maxOrder + 1) + blockSize - 1) / blockSize;
+    static constexpr size_t capacity = OSCILLOSCOPE_BUFFER_SIZE + (historyBlocks + 1) * blockSize;
+    static_assert(OSCILLOSCOPE_BUFFER_SIZE % blockSize == 0);
+
+    // A pending range replays from the exact filter state captured at its last tuning.
+    struct Block {
+        std::shared_ptr<const DSP::FIRFilter> design;
+        uint64_t samplesSinceTune = 0;
+        size_t begin = 0, end = 0;
+    };
+    std::vector<float> raw_, filtered_;
+    std::vector<Block> blocks_;
+    std::shared_ptr<const DSP::FIRFilter> design_;
+    DSP::FIRFilter scratch_;
+    size_t writePos_ = 0;
+    uint64_t samplesSinceTune_ = 0;
+    uint64_t silenceStart_ = 0;
+    void restore(const DSP::FIRFilter& design, uint64_t samplesSinceTune, size_t position);
+    void filterBlock(size_t index);
+};
 
 class Oscilloscope {
 public:
@@ -54,13 +90,10 @@ private:
     bool pitchLock_;
     int displaySamples_;
 
-    // Circular buffer for continuous audio
-    std::vector<float> circularBuffer_;
-    std::vector<float> filteredBuffer_;
     size_t writePos_;
 
     // Linear-phase FIR bandpass filter for stable trigger detection
-    DSP::FIRFilter bandpassFilter_;
+    OscilloscopeTriggerHistory triggerHistory_;
     float lastFilterPitch_;  // Track pitch for filter redesign
 
     // High shelf filter to reduce HF before pitch detection
@@ -83,7 +116,7 @@ private:
     int pitchSamplesProcessed_;  // Track samples for adaptive smoothing
 
     // Internal helpers
-    void updateFiltered();
+    float triggerSample(size_t position);
     float findTriggerBackwards(size_t target, size_t range);
 };
 

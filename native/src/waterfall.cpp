@@ -39,6 +39,7 @@ void WaterfallAnalyzer::resizeHistory(size_t capacity) {
         std::copy_n(history_.data() + source * bins, bins, values.data() + i * bins);
         times[i] = times_[source];
     }
+    projection_.times.clear();
     history_.swap(values);
     times_.swap(times);
     capacity_ = capacity;
@@ -57,6 +58,10 @@ void WaterfallAnalyzer::configure(const WaterfallConfig& value) {
     next.maxFrequency = std::clamp(finiteOr(next.maxFrequency, 24000), next.minFrequency, next.sampleRate * 0.5f);
     if (next.scaleMode != "mel" && next.scaleMode != "linear") next.scaleMode = "log";
     const bool restart = next.sampleRate != config_.sampleRate || next.fftSize != config_.fftSize;
+    if (restart || next.minFrequency != config_.minFrequency || next.maxFrequency != config_.maxFrequency
+        || next.scaleMode != config_.scaleMode || next.tiltDbPerOctave != config_.tiltDbPerOctave) {
+        projection_.grid.clear();
+    }
     if (restart) reset();
     config_ = next;
     spectrum_.setFFTSize(config_.fftSize);
@@ -98,25 +103,41 @@ void WaterfallAnalyzer::processStereo(const float* left, const float* right, siz
     }
 }
 
+void WaterfallAnalyzer::prepareProjection(size_t columns) const {
+    if (projection_.grid.size() == columns) return;
+    projection_.times.clear();
+    projection_.grid.resize(columns);
+    projection_.frequencies.resize(columns);
+    const size_t bins = config_.fftSize / 2;
+    const float half = 0.5f / (columns - 1);
+    for (size_t x = 0; x < columns; ++x) {
+        const float t = static_cast<float>(x) / (columns - 1);
+        const float hz = frequencyAt(t, config_);
+        projection_.frequencies[x] = hz;
+        const float position = std::clamp(hz * config_.fftSize / config_.sampleRate, 0.0f, static_cast<float>(bins - 1));
+        auto& column = projection_.grid[x];
+        column.lo = static_cast<size_t>(position);
+        column.hi = std::min(column.lo + 1, bins - 1);
+        column.fraction = position - column.lo;
+        column.start = std::min(bins - 1, static_cast<size_t>(std::ceil(frequencyAt(std::max(0.0f, t - half), config_) * config_.fftSize / config_.sampleRate)));
+        column.end = std::min(bins - 1, static_cast<size_t>(std::floor(frequencyAt(std::min(1.0f, t + half), config_) * config_.fftSize / config_.sampleRate)));
+        column.tilt = config_.tiltDbPerOctave * std::log2(hz / 1000);
+    }
+}
+
 WaterfallFrame WaterfallAnalyzer::getFrame(size_t ridges, size_t columns) const {
     WaterfallFrame frame;
     frame.columns = std::clamp(columns, size_t{2}, size_t{512});
     frame.audioSeconds = static_cast<double>(samples_) / config_.sampleRate;
     ridges = std::clamp(ridges, size_t{2}, size_t{64});
-    frame.frequencies.resize(frame.columns);
+    prepareProjection(frame.columns);
+    frame.frequencies = projection_.frequencies;
     const size_t bins = config_.fftSize / 2;
-    std::vector<float> positions(frame.columns), tilts(frame.columns);
-    std::vector<size_t> starts(frame.columns), ends(frame.columns);
-    for (size_t x = 0; x < frame.columns; ++x) {
-        const float t = static_cast<float>(x) / (frame.columns - 1);
-        const float half = 0.5f / (frame.columns - 1);
-        const float hz = frequencyAt(t, config_);
-        frame.frequencies[x] = hz;
-        positions[x] = std::clamp(hz * config_.fftSize / config_.sampleRate, 0.0f, static_cast<float>(bins - 1));
-        starts[x] = std::min(bins - 1, static_cast<size_t>(std::ceil(frequencyAt(std::max(0.0f, t - half), config_) * config_.fftSize / config_.sampleRate)));
-        ends[x] = std::min(bins - 1, static_cast<size_t>(std::floor(frequencyAt(std::min(1.0f, t + half), config_) * config_.fftSize / config_.sampleRate)));
-        tilts[x] = config_.tiltDbPerOctave * std::log2(hz / 1000);
-    }
+    std::vector<double> selectedTimes;
+    selectedTimes.reserve(ridges);
+    frame.ages.reserve(ridges);
+    frame.levels.reserve(std::min(count_, ridges) * frame.columns);
+    size_t previousRow = 0;
     // Anchor historical ridges to the audio timeline so they move without morphing.
     const double spacing = config_.historySeconds / static_cast<double>(ridges - 1);
     const double anchor = std::floor(frame.audioSeconds / spacing) * spacing;
@@ -134,19 +155,32 @@ WaterfallFrame WaterfallAnalyzer::getFrame(size_t ridges, size_t columns) const 
         const float age = static_cast<float>(frame.audioSeconds - times_[index]);
         if (age > config_.historySeconds) break;
         frame.ages.push_back(age);
-        const float* values = history_.data() + index * bins;
-        for (size_t x = 0; x < frame.columns; ++x) {
-            const size_t lo = static_cast<size_t>(positions[x]);
-            const size_t hi = std::min(lo + 1, bins - 1);
-            float db = values[lo] + (values[hi] - values[lo]) * (positions[x] - lo);
-            for (size_t bin = starts[x]; bin <= ends[x]; ++bin) db = std::max(db, values[bin]);
-            frame.levels.push_back(db + tilts[x]);
+        const double timestamp = times_[index];
+        selectedTimes.push_back(timestamp);
+        // Both selections run newest to oldest. A ring slot can be overwritten
+        // between reads, but its original capture time cannot match a new slice.
+        while (previousRow < projection_.times.size() && projection_.times[previousRow] > timestamp) ++previousRow;
+        if (previousRow < projection_.times.size() && projection_.times[previousRow] == timestamp) {
+            const auto first = projection_.levels.begin() + previousRow * frame.columns;
+            frame.levels.insert(frame.levels.end(), first, first + frame.columns);
+        } else {
+            const float* values = history_.data() + index * bins;
+            for (const auto& column : projection_.grid) {
+                float db = values[column.lo] + (values[column.hi] - values[column.lo]) * column.fraction;
+                for (size_t bin = column.start; bin <= column.end; ++bin) db = std::max(db, values[bin]);
+                frame.levels.push_back(db + column.tilt);
+            }
         }
     }
+    // Reserve the requested viewport once, avoiding geometric growth as history fills.
+    if (!frame.levels.empty()) projection_.levels.reserve(ridges * frame.columns);
+    projection_.levels = frame.levels;
+    projection_.times.swap(selectedTimes);
     return frame;
 }
 
 void WaterfallAnalyzer::reset() {
+    projection_.times.clear();
     spectrum_.reset();
     pendingLeft_.clear();
     pendingRight_.clear();

@@ -16,7 +16,15 @@ export interface NativeWindowsPlaybackState {
 
 export type NativeWindowsSpotifyPlaybackState = NativeWindowsPlaybackState
 
+export interface NativeWindowsGenericPlaybackState extends NativeWindowsPlaybackState {
+  sessionId: string
+  sourceAppName: string
+  supportedControls: NowPlayingControlCommand[]
+}
+
 export interface NativeWindowsMediaAPI {
+  getGenericPlaybackState?: () => NativeWindowsGenericPlaybackState | null
+  sendGenericControl?: (sessionId: string, command: NowPlayingControlCommand) => boolean
   getTidalPlaybackState?: () => NativeWindowsPlaybackState | null
   sendTidalControl?: (command: NowPlayingControlCommand) => boolean
   getSupport: () => NativeWindowsMediaSupport

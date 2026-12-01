@@ -12,6 +12,7 @@ import {
 } from 'react'
 import type { NowPlayingProviderDefinition, NowPlayingProviderId, NowPlayingProviderState } from '../../types/nowPlaying'
 import AppBanner from './AppBanner'
+import { SettingsAction, StatusIndicator, type StatusTone } from './settingsControls'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useUiStore } from '../stores/uiStore'
@@ -102,7 +103,7 @@ function getProviderStatusLabel(
   provider: NowPlayingProviderState,
 ): string {
   if (definition.comingSoon) {
-    return 'Coming Soon'
+    return 'Coming soon'
   }
 
   if (!provider.available) {
@@ -110,7 +111,7 @@ function getProviderStatusLabel(
   }
 
   if (!provider.isConfigured) {
-    return 'Not Set Up'
+    return 'Not set up'
   }
 
   switch (provider.connectionState) {
@@ -119,7 +120,7 @@ function getProviderStatusLabel(
     case 'connecting':
       return 'Connecting'
     case 'connected':
-      return provider.snapshot?.playbackState === 'playing' ? 'Live' : 'Connected'
+      return provider.snapshot?.playbackState === 'playing' ? 'Playing' : 'Connected'
     case 'error':
       return 'Error'
     case 'unavailable':
@@ -144,6 +145,10 @@ function getProviderMetaText(
 
   if (!provider.isConfigured) {
     return 'Local API · Paste base URL and token'
+  }
+
+  if (provider.providerId === 'generic' && provider.sourceApp) {
+    return `${provider.sourceApp.name} · ${provider.snapshot?.playbackState === 'playing' ? 'Playing now' : 'Ready'}`
   }
 
   if (definition.authMode === 'local') {
@@ -180,6 +185,21 @@ function getProviderMetaText(
   }
 }
 
+function getProviderStatusTone(
+  definition: NowPlayingProviderDefinition,
+  provider: NowPlayingProviderState,
+): StatusTone | null {
+  if (definition.comingSoon || !provider.available || !provider.isConfigured) return null
+  switch (provider.connectionState) {
+    case 'connected':
+    case 'connecting':
+    case 'error':
+      return provider.connectionState
+    default:
+      return null
+  }
+}
+
 function moveProviderToTarget(
   providerPriority: NowPlayingProviderId[],
   sourceId: NowPlayingProviderId,
@@ -203,8 +223,10 @@ function getProviderBrandColor(providerId: NowPlayingProviderId): string {
       return '#0097ff'
     case 'spotify':
       return '#1ed760'
+    case 'generic':
     case 'tidal':
-      return '#f4f6f8'
+      // Monochrome marks follow the theme so they hold on light themes.
+      return 'var(--text-primary)'
   }
 }
 
@@ -216,6 +238,8 @@ function ProviderIcon({ providerId }: { providerId: NowPlayingProviderId }): JSX
       return <SpotifyIcon />
     case 'tidal':
       return <TidalIcon />
+    case 'generic':
+      return <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="m6.5 5.5 4 2.5-4 2.5Z" fill="currentColor" /></svg>
   }
 }
 
@@ -369,7 +393,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
           onLostPointerCapture={useWindowManagerDragRegions ? undefined : handleToolbarDragEnd}
         >
           <div className="now-playing-config__toolbar-copy">
-            <div className="now-playing-config__toolbar-title">Now Playing</div>
+            <div className="now-playing-config__toolbar-title">Now playing</div>
             <div className="now-playing-config__toolbar-subtitle">
               Drag providers to set priority. Expand a row to configure local integrations or tokens.
             </div>
@@ -401,7 +425,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
           <div className="now-playing-config__stack">
             <div className="now-playing-config__intro">
               {nowPlayingState.onboardingRequired
-                ? 'Connect Astra or use local Spotify or TIDAL playback. Drag providers to set their priority.'
+                ? 'Connect Astra or use Spotify, TIDAL, or Other players. Drag providers to set their priority.'
                 : 'The highest configured provider that starts playing takes over immediately.'}
             </div>
 
@@ -415,9 +439,6 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                   '--provider-brand': getProviderBrandColor(providerId),
                 } as CSSProperties
                 const statusLabel = getProviderStatusLabel(definition, provider)
-                const statusClass = provider.connectionState === 'disabled' || provider.connectionState === 'unavailable'
-                  ? 'settings-status-pill'
-                  : `settings-status-pill is-${provider.connectionState}`
 
                 return (
                   <section
@@ -467,7 +488,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                           <span className="now-playing-config__provider-name-row">
                             <span className="now-playing-config__provider-name">{definition.label}</span>
                             {providerId === nowPlayingState.activeProviderId ? (
-                              <span className="now-playing-config__provider-live">Live</span>
+                              <span className="now-playing-config__provider-live" title="The Now Playing scope is showing this provider">In use</span>
                             ) : null}
                           </span>
                           <span className="now-playing-config__provider-meta">
@@ -475,10 +496,11 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                           </span>
                         </span>
 
-                        <span className={`${statusClass} now-playing-config__provider-status`.trim()}>
-                          <span className="settings-status-pill__dot" />
-                          <span>{statusLabel}</span>
-                        </span>
+                        <StatusIndicator
+                          className="now-playing-config__provider-status"
+                          tone={getProviderStatusTone(definition, provider)}
+                          label={statusLabel}
+                        />
 
                         <span className={`now-playing-config__provider-chevron ${isExpanded ? 'is-expanded' : ''}`.trim()} aria-hidden="true">
                           <ChevronIcon />
@@ -495,26 +517,30 @@ export default function NowPlayingConfigWindow(): JSX.Element {
 
                           <div className="now-playing-config__form-grid">
                             <label className="now-playing-config__field">
-                              <span className="now-playing-config__field-label">Base URL</span>
+                              <span className="now-playing-config__field-label">API URL</span>
                               <input
                                 className="bottom-bar__text-input now-playing-config__input"
                                 type="text"
                                 value={astraBaseUrlInput}
-                                placeholder="http://127.0.0.1:38401"
+                                placeholder="http://127.0.0.1:38401/v2/capabilities"
                                 onChange={(event) => setAstraBaseUrlInput(event.target.value)}
                               />
                             </label>
 
                             <label className="now-playing-config__field">
-                              <span className="now-playing-config__field-label">API Token</span>
+                              <span className="now-playing-config__field-label">API token</span>
                               <input
                                 className="bottom-bar__text-input now-playing-config__input"
                                 type="password"
                                 value={astraTokenInput}
-                                placeholder={nowPlayingState.configs.astra.hasToken ? 'Leave blank to keep the stored token' : 'Astra API Token'}
+                                placeholder={nowPlayingState.configs.astra.hasToken ? 'Leave blank to keep the stored token' : 'Astra API token'}
                                 onChange={(event) => setAstraTokenInput(event.target.value)}
                               />
                             </label>
+                          </div>
+
+                          <div className="settings-info-text">
+                            Paste the Local API endpoint copied from Astra’s settings, or enter its server address.
                           </div>
 
                           <div className="settings-info-text">
@@ -524,28 +550,24 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                           </div>
 
                           <div className="settings-inline-actions now-playing-config__provider-actions">
-                            <button
-                              type="button"
-                              className="settings-chip"
+                            <SettingsAction
                               onClick={() => {
                                 void handleSaveAstraConfig()
                               }}
                             >
                               Save
-                            </button>
-                            <button
-                              type="button"
-                              className="settings-chip"
+                            </SettingsAction>
+                            <SettingsAction
+                              quiet
                               disabled={!nowPlayingState.configs.astra.hasToken}
                               onClick={() => {
                                 void handleClearAstraToken()
                               }}
                             >
-                              Clear Token
-                            </button>
-                            <button
-                              type="button"
-                              className="settings-chip"
+                              Clear token
+                            </SettingsAction>
+                            <SettingsAction
+                              quiet
                               disabled={!provider.isConfigured}
                               onClick={() => {
                                 void retryProvider('astra').catch((error) => {
@@ -558,7 +580,7 @@ export default function NowPlayingConfigWindow(): JSX.Element {
                               }}
                             >
                               Retry
-                            </button>
+                            </SettingsAction>
                           </div>
 
                           {provider.lastError || provider.lastControlError ? (

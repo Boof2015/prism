@@ -15,6 +15,8 @@ public:
     void setFFTSize(size_t size);
     size_t getFFTSize() const { return fftSize_; }
     void setSampleRate(float sampleRate);
+    // Changing outputs starts a fresh history. Reference analysis always uses all outputs.
+    void setAnalysisOutputs(bool sideLine, bool channelMax);
     void setReferenceEnabled(bool enabled);
     bool isReferenceEnabled() const { return referenceEnabled_; }
     double getReferenceMeanSquare() const { return referenceLive_ ? referenceLive_->meanSquare() : 0; }
@@ -47,6 +49,9 @@ public:
     void reset();
 
 private:
+    bool sideLineEnabled_ = true;
+    bool channelMaxEnabled_ = true;
+    bool needsSideSpectrum() const { return referenceEnabled_ || sideLineEnabled_ || channelMaxEnabled_; }
     bool referenceEnabled_ = false;
     bool processingReference_ = false;
     bool referenceSmoothingPrimed_ = false;
@@ -59,19 +64,20 @@ private:
     std::unique_ptr<DSP::FFT> fft_;
     std::vector<float> historyBuffer_;
     std::vector<float> sideHistoryBuffer_;
+    std::vector<float> hannWindow_;
     std::vector<float> windowedInput_;
     std::vector<std::complex<float>> midSpectrum_;
     std::vector<std::complex<float>> sideSpectrum_;
     std::vector<float> rawMagnitudes_;
     std::vector<float> smoothedMagnitudes_;
-    std::vector<float> sideRawMagnitudes_;
     std::vector<float> sideSmoothedMagnitudes_;
     std::vector<float> leftSmoothedMagnitudes_;
     std::vector<float> rightSmoothedMagnitudes_;
     std::vector<float> channelMaxMagnitudes_;
     size_t bufferedSamples_;
 
-    void applyWindow(const float* input, float* output, size_t length);
+    void rebuildHannWindow();
+    void applyWindow(const std::vector<float>& input);
     void pushHistory(std::vector<float>& history, const float* input, size_t length);
     void pushZeroHistory(std::vector<float>& history, size_t length);
     float magnitudeToDb(float magnitude, float correctionDb) const;
