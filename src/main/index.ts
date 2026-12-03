@@ -1102,6 +1102,7 @@ function clearPendingMainWindowBoundsSave(): void {
 }
 
 function sendMainWindowBoundsChanged(window: BrowserWindow): void {
+  if (window.isFullScreen()) return
   if (windowDocking?.controller.ownsGeometry) return
   if (!isMainRendererWindow(window) || !mainRendererReady || !supportsGeometryPersistence()) return
   if (window.isDestroyed() || window.webContents.isDestroyed()) return
@@ -1110,6 +1111,7 @@ function sendMainWindowBoundsChanged(window: BrowserWindow): void {
 }
 
 function scheduleMainWindowBoundsSave(window: BrowserWindow): void {
+  if (window.isFullScreen()) return
   if (!isMainRendererWindow(window) || !mainRendererReady || !supportsGeometryPersistence()) return
 
   clearPendingMainWindowBoundsSave()
@@ -1218,6 +1220,15 @@ function getDisplayWorkAreas(): WindowBounds[] {
   }))
 }
 
+function clampMainWindowBounds(bounds: WindowBounds): WindowBounds {
+  const clamped = clampRestoredWindowBounds(bounds, getDisplayWorkAreas(), RESTORED_WINDOW_VISIBLE_MARGIN)
+  const workArea = screen.getDisplayMatching(clamped).workArea
+  return {
+    ...clamped,
+    y: Math.max(workArea.y, Math.min(clamped.y, workArea.y + workArea.height - RESTORED_WINDOW_VISIBLE_MARGIN)),
+  }
+}
+
 function supportsProgrammaticReposition(): boolean {
   return runtimeWindowCapabilities.supportsProgrammaticReposition
 }
@@ -1284,11 +1295,7 @@ function syncMainWindowLogicalBounds(window: BrowserWindow, bounds = window.getB
 
 function applyMainWindowLogicalBounds(window: BrowserWindow, bounds: WindowBounds): void {
   if (windowDocking?.controller.ownsGeometry) return
-  const logicalBounds = clampRestoredWindowBounds(
-    normalizeMainWindowBounds(bounds),
-    getDisplayWorkAreas(),
-    RESTORED_WINDOW_VISIBLE_MARGIN,
-  )
+  const logicalBounds = clampMainWindowBounds(normalizeMainWindowBounds(bounds))
   mainWindowLogicalBounds = logicalBounds
   suppressMainWindowSync()
   const expandedBounds = resolveExpandedMainWindowBounds(logicalBounds, getSettingsHeight(window), getDisplayWorkAreas())
@@ -1781,7 +1788,7 @@ async function showCustomDialog(options: DialogOptions): Promise<DialogResult> {
 function createMainWindow(restoreBounds?: WindowBounds): void {
   const background = getEffectiveWindowBackground()
   const initialBounds = restoreBounds
-    ? clampRestoredWindowBounds(restoreBounds, getDisplayWorkAreas(), RESTORED_WINDOW_VISIBLE_MARGIN)
+    ? clampMainWindowBounds(restoreBounds)
     : null
 
   mainWindow = new BrowserWindow({
@@ -1863,6 +1870,7 @@ function createMainWindow(restoreBounds?: WindowBounds): void {
 
   mainWindow.on('move', () => {
     if (!mainWindow) return
+    if (mainWindow.isFullScreen()) return
     if (!isMainWindowSyncSuppressed()) {
       syncMainWindowLogicalBounds(mainWindow)
     }
@@ -1870,6 +1878,7 @@ function createMainWindow(restoreBounds?: WindowBounds): void {
   })
   mainWindow.on('resize', () => {
     if (!mainWindow) return
+    if (mainWindow.isFullScreen()) return
     if (!isMainWindowSyncSuppressed()) {
       syncMainWindowLogicalBounds(mainWindow)
     }
@@ -1882,6 +1891,23 @@ function createMainWindow(restoreBounds?: WindowBounds): void {
   mainWindow.on('hide', refreshTrayMenu)
   mainWindow.on('minimize', refreshTrayMenu)
   mainWindow.on('restore', refreshTrayMenu)
+  const reportFullScreen = (): void => {
+    if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('window:full-screen-changed', mainWindow.isFullScreen())
+    }
+  }
+  mainWindow.on('enter-full-screen', reportFullScreen)
+  mainWindow.on('leave-full-screen', reportFullScreen)
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return
+    if (input.key === 'F11' || (input.key === 'Escape' && mainWindow?.isFullScreen())) {
+      event.preventDefault()
+      if (mainWindow && mainWindow.isFullScreenable()) {
+        suppressMainWindowSync(800)
+        mainWindow.setFullScreen(input.key === 'F11' ? !mainWindow.isFullScreen() : false)
+      }
+    }
+  })
   mainWindow.webContents.on('did-start-loading', () => {
     trayRendererReady = false
     refreshTrayMenu()
@@ -2281,6 +2307,17 @@ function setupIPC(): void {
   })
   ipcMain.on('window:minimize', (event) => {
     getWindowFromSender(event.sender)?.minimize()
+  })
+  ipcMain.handle('window:toggle-full-screen', (event) => {
+    const window = getWindowFromSender(event.sender)
+    if (!isMainRendererWindow(window) || !window?.isFullScreenable()) return false
+    suppressMainWindowSync(800)
+    window.setFullScreen(!window.isFullScreen())
+    return window.isFullScreen()
+  })
+  ipcMain.handle('window:is-full-screen', (event) => {
+    const window = getWindowFromSender(event.sender)
+    return isMainRendererWindow(window) && Boolean(window?.isFullScreen())
   })
 
   ipcMain.on('window:start-move', (event) => {

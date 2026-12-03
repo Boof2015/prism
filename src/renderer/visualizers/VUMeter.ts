@@ -18,6 +18,8 @@ import {
   DEFAULT_VU_METER_NEEDLE_CHANNELS,
   DEFAULT_VU_METER_ORIENTATION,
   DEFAULT_VU_REFERENCE_DBFS,
+  sanitizeVUMeterGainDb,
+  sanitizeVUNoiseThresholdDb,
   type VUMeterNeedleChannels,
   type VUMeterMode,
   type VUMeterOrientation,
@@ -28,6 +30,11 @@ export interface VUMeterDataSource extends VisualizerSessionSource {
 }
 
 export interface VUMeterOptions {
+  lowCutHz?: number
+  highCutHz?: number
+  attackMs?: number
+  releaseMs?: number
+  showCorrelation?: boolean
   mode?: VUMeterMode
   orientation?: VUMeterOrientation
   backgroundColor?: string
@@ -42,6 +49,8 @@ export interface VUMeterOptions {
   needleCombinedColor?: string
   needleChannels?: VUMeterNeedleChannels
   referenceDb?: number
+  gainDb?: number
+  noiseThresholdDb?: number
   dataSource?: VUMeterDataSource
   frameScheduler?: FrameScheduler
   nativeAnalyzer?: VUMeterNativeAnalyzer | null
@@ -51,6 +60,11 @@ type ResolvedVUMeterOptions = Required<Omit<VUMeterOptions, 'dataSource' | 'fram
 
 const defaultOptions: ResolvedVUMeterOptions = {
   mode: 'bar',
+  lowCutHz: 20,
+  highCutHz: 20000,
+  attackMs: 5,
+  releaseMs: 180,
+  showCorrelation: true,
   orientation: DEFAULT_VU_METER_ORIENTATION,
   backgroundColor: 'transparent',
   lineColor: '#38bdf8',
@@ -64,6 +78,8 @@ const defaultOptions: ResolvedVUMeterOptions = {
   needleCombinedColor: '#f4f8ff',
   needleChannels: DEFAULT_VU_METER_NEEDLE_CHANNELS,
   referenceDb: DEFAULT_VU_REFERENCE_DBFS,
+  gainDb: 0,
+  noiseThresholdDb: -60,
 }
 
 const defaultVUMeterDataSource: VUMeterDataSource = {
@@ -167,10 +183,13 @@ export function resolveVUNeedleFaceLayout(
   }
 }
 
-export const CLASSIC_VU_MIN = -20
+export const CLASSIC_VU_MIN = -30
 export const CLASSIC_VU_MAX = 3
 export const CLASSIC_VU_LABELS: ReadonlyArray<{ vu: number; label: string }> = [
+  { vu: -30, label: '30' },
+  { vu: -25, label: '25' },
   { vu: -20, label: '20' },
+  { vu: -15, label: '15' },
   { vu: -10, label: '10' },
   { vu: -7, label: '7' },
   { vu: -5, label: '5' },
@@ -185,7 +204,7 @@ export const CLASSIC_VU_LABELS: ReadonlyArray<{ vu: number; label: string }> = [
 ]
 
 function isClassicVuMajorLabel(vu: number): boolean {
-  return vu <= -10 || vu === 0 || vu > 0
+  return vu === -30 || vu === -20 || vu === -10 || vu === 0 || vu > 0
 }
 
 function shouldShowClassicVuLabel(vu: number): boolean {
@@ -193,16 +212,19 @@ function shouldShowClassicVuLabel(vu: number): boolean {
 }
 
 const CLASSIC_VU_ANCHORS: ReadonlyArray<{ vu: number; position: number }> = [
-  { vu: -20, position: 0 },
-  { vu: -10, position: 0.24 },
-  { vu: -7, position: 0.36 },
-  { vu: -5, position: 0.46 },
-  { vu: -4, position: 0.53 },
-  { vu: -3, position: 0.60 },
-  { vu: -2, position: 0.67 },
+  { vu: -30, position: 0 },
+  { vu: -25, position: 0.07 },
+  { vu: -20, position: 0.14 },
+  { vu: -15, position: 0.22 },
+  { vu: -10, position: 0.32 },
+  { vu: -7, position: 0.42 },
+  { vu: -5, position: 0.50 },
+  { vu: -4, position: 0.56 },
+  { vu: -3, position: 0.62 },
+  { vu: -2, position: 0.68 },
   { vu: -1, position: 0.74 },
-  { vu: 0, position: 0.81 },
-  { vu: 1, position: 0.88 },
+  { vu: 0, position: 0.80 },
+  { vu: 1, position: 0.87 },
   { vu: 2, position: 0.94 },
   { vu: 3, position: 1 },
 ]
@@ -220,6 +242,14 @@ export function dbfsToClassicVu(db: number, referenceDb: number = DEFAULT_VU_REF
     return CLASSIC_VU_MIN
   }
   return clamp(db - referenceDb, CLASSIC_VU_MIN, CLASSIC_VU_MAX)
+}
+
+export function applyVUMeterGainAndThreshold(db: number, gainDb: number, noiseThresholdDb: number): number {
+  if (!Number.isFinite(db) || db <= VU_METER_MIN_DB) return VU_METER_MIN_DB
+  const gained = db + sanitizeVUMeterGainDb(gainDb)
+  return gained < sanitizeVUNoiseThresholdDb(noiseThresholdDb) || gained <= VU_METER_MIN_DB
+    ? VU_METER_MIN_DB
+    : gained
 }
 
 export function classicVuToNormalized(vu: number): number {
@@ -298,6 +328,30 @@ export function resolveVUNeedleReadings({
 // ---- VU Meter class ----
 
 export class VUMeter {
+  private lowPassState = [{ x1: 0, x2: 0, y1: 0, y2: 0 }, { x1: 0, x2: 0, y1: 0, y2: 0 }]
+  private highPassState = [{ x1: 0, x2: 0, y1: 0, y2: 0 }, { x1: 0, x2: 0, y1: 0, y2: 0 }]
+  private filterBand(samples: Float32Array, channel: number): Float32Array {
+    const sampleRate = Math.max(1, this.dataSource.getSampleRate())
+    const apply = (input: Float32Array, cutoff: number, highPass: boolean, state: typeof this.lowPassState[number]): Float32Array => {
+      const omega = 2 * Math.PI * Math.min(cutoff, sampleRate * 0.45) / sampleRate
+      const cosine = Math.cos(omega), alpha = Math.sin(omega) / (2 * Math.SQRT1_2), a0 = 1 + alpha
+      const b0 = (1 + (highPass ? cosine : -cosine)) / (2 * a0)
+      const b1 = (highPass ? -(1 + cosine) : 1 - cosine) / a0
+      const a1 = -2 * cosine / a0, a2 = (1 - alpha) / a0
+      const output = new Float32Array(input.length)
+      for (let i = 0; i < input.length; i += 1) {
+        const x = input[i]!, y = b0 * x + b1 * state.x1 + b0 * state.x2 - a1 * state.y1 - a2 * state.y2
+        output[i] = y; state.x2 = state.x1; state.x1 = x; state.y2 = state.y1; state.y1 = y
+      }
+      return output
+    }
+    const lowCut = Math.max(20, this.options.lowCutHz)
+    const highCut = Math.min(20000, this.options.highCutHz)
+    let output = samples
+    if (lowCut > 20) output = apply(output, lowCut, true, this.highPassState[channel]!)
+    if (highCut < 20000) output = apply(output, highCut, false, this.lowPassState[channel]!)
+    return output
+  }
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private options: ResolvedVUMeterOptions
@@ -329,10 +383,14 @@ export class VUMeter {
     this.ctx = ctx
 
     const { dataSource, frameScheduler, nativeAnalyzer, ...optionOverrides } = options
-    this.options = { ...defaultOptions, ...optionOverrides }
+    this.options = { ...defaultOptions, ...optionOverrides,
+      gainDb: sanitizeVUMeterGainDb(optionOverrides.gainDb),
+      noiseThresholdDb: sanitizeVUNoiseThresholdDb(optionOverrides.noiseThresholdDb),
+    }
     this.dataSource = dataSource ?? defaultVUMeterDataSource
     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeVUMeter : nativeAnalyzer
     this.meterBallistics = new VUMeterBallistics(this.dataSource.getSampleRate())
+    this.meterBallistics.setResponse(this.options.attackMs, this.options.releaseMs)
     this.frameLoop = new VisualizerFrameLoop({
       frameScheduler,
       shouldRun: () => this.dataSource.isPlaying(),
@@ -354,7 +412,7 @@ export class VUMeter {
   private resetMeters(): void {
     this.currentSampleRate = Math.max(1, this.dataSource.getSampleRate())
     this.meterBallistics.reinitialize(this.currentSampleRate)
-    if (this.isNativeAnalyzerReady()) {
+    if (this.isNativeAnalyzerReady() && this.usesNativeResponse()) {
       this.nativeAnalyzer?.setSampleRate(this.currentSampleRate)
       this.nativeAnalyzer?.reset()
     }
@@ -365,7 +423,11 @@ export class VUMeter {
 
   setOptions(options: Partial<VUMeterOptions>): void {
     const { dataSource, frameScheduler: _frameScheduler, nativeAnalyzer, ...optionUpdates } = options
-    this.options = { ...this.options, ...optionUpdates }
+    this.options = { ...this.options, ...optionUpdates,
+      gainDb: sanitizeVUMeterGainDb(optionUpdates.gainDb ?? this.options.gainDb),
+      noiseThresholdDb: sanitizeVUNoiseThresholdDb(optionUpdates.noiseThresholdDb ?? this.options.noiseThresholdDb),
+    }
+    this.meterBallistics.setResponse(this.options.attackMs, this.options.releaseMs)
     let didReset = false
     if (nativeAnalyzer !== undefined && nativeAnalyzer !== this.nativeAnalyzer) {
       this.nativeAnalyzer = nativeAnalyzer
@@ -381,6 +443,10 @@ export class VUMeter {
     if (!didReset) {
       this.invalidate()
     }
+  }
+
+  private usesNativeResponse(): boolean {
+    return this.options.lowCutHz <= 20 && this.options.highCutHz >= 20000 && this.options.attackMs === 5 && this.options.releaseMs === 180
   }
 
   start(): void {
@@ -401,11 +467,13 @@ export class VUMeter {
   }
 
   private applySnapshot(snapshot: VUMeterSnapshot): void {
-    this.vuL = snapshot.vuLDb
-    this.vuR = snapshot.vuRDb
-    this.peakL = snapshot.peakLDb
-    this.peakR = snapshot.peakRDb
-    this.correlation = snapshot.correlation
+    const gain = this.options.gainDb
+    const threshold = this.options.noiseThresholdDb
+    this.vuL = applyVUMeterGainAndThreshold(snapshot.vuLDb, gain, threshold)
+    this.vuR = applyVUMeterGainAndThreshold(snapshot.vuRDb, gain, threshold)
+    this.peakL = applyVUMeterGainAndThreshold(snapshot.peakLDb, gain, threshold)
+    this.peakR = applyVUMeterGainAndThreshold(snapshot.peakRDb, gain, threshold)
+    this.correlation = this.vuL <= VU_METER_MIN_DB && this.vuR <= VU_METER_MIN_DB ? 0 : snapshot.correlation
   }
 
   private resetNeedleVisuals(): void {
@@ -437,7 +505,9 @@ export class VUMeter {
 
     const elapsedSeconds = clamp((nowMs - this.lastNeedleVisualUpdateMs) / 1000, 0, 0.1)
     this.lastNeedleVisualUpdateMs = nowMs
-    const amount = 1 - Math.exp(-elapsedSeconds / NEEDLE_VISUAL_SMOOTHING_SECONDS)
+    const responseMs = this.vuL > this.needleDisplayL || this.vuR > this.needleDisplayR ? this.options.attackMs : this.options.releaseMs
+    const smoothingSeconds = this.usesNativeResponse() ? NEEDLE_VISUAL_SMOOTHING_SECONDS : Math.max(0.001, responseMs / 1000)
+    const amount = 1 - Math.exp(-elapsedSeconds / smoothingSeconds)
     this.needleDisplayL += (this.vuL - this.needleDisplayL) * amount
     this.needleDisplayR += (this.vuR - this.needleDisplayR) * amount
     this.needlePeakL = this.updateNeedlePeakVisual(this.needlePeakL, this.needleDisplayL, elapsedSeconds)
@@ -464,7 +534,8 @@ export class VUMeter {
       this.resetMeters()
     }
 
-    const chunks = this.dataSource.getPendingVUMeterSamples()
+    const incoming = this.dataSource.getPendingVUMeterSamples()
+    const chunks = this.options.lowCutHz > 20 || this.options.highCutHz < 20000 ? incoming.map((chunk) => ({ left: this.filterBand(chunk.left, 0), right: this.filterBand(chunk.right, 1) })) : incoming
     if (!this.dataSource.isPlaying()) {
       const snapshot = this.isNativeAnalyzerReady()
         ? normalizeNativeSnapshot(this.nativeAnalyzer?.getSnapshot() ?? null)
@@ -473,7 +544,7 @@ export class VUMeter {
       return
     }
 
-    if (this.isNativeAnalyzerReady()) {
+    if (this.isNativeAnalyzerReady() && this.usesNativeResponse()) {
       if (chunks.length > 0) {
         const batch = this.concatStereoChunks(chunks)
         if (batch.left.length > 0 && batch.right.length > 0) {
@@ -553,7 +624,7 @@ export class VUMeter {
     const { r: cr, g: cg, b: cb } = resolveColorToRgb(this.options.lineColor)
 
     const meterHeight = Math.max(1, Math.floor(height * 0.28))
-    const corrHeight = Math.max(1, Math.floor(height * 0.16))
+    const corrHeight = this.options.showCorrelation ? Math.max(1, Math.floor(height * 0.16)) : 0
     const gap = Math.max(2, Math.floor(height * 0.04))
     const labelWidth = Math.max(24, Math.floor(width * 0.07))
     const dbLabelWidth = Math.max(52, Math.floor(width * 0.1))
@@ -562,7 +633,7 @@ export class VUMeter {
     const barWidth = Math.max(1, barRight - barLeft)
 
     // Total content height
-    const totalHeight = meterHeight * 2 + corrHeight + gap * 2
+    const totalHeight = meterHeight * 2 + corrHeight + gap * (this.options.showCorrelation ? 2 : 1)
     const topOffset = Math.max(0, Math.floor((height - totalHeight) / 2))
 
     // ---- L meter ----
@@ -579,7 +650,7 @@ export class VUMeter {
 
     // ---- Correlation meter ----
     const corrY = rY + meterHeight + gap
-    this.drawCorrelationBar(ctx, barLeft, corrY, barWidth, corrHeight, cr, cg, cb)
+    if (this.options.showCorrelation) this.drawCorrelationBar(ctx, barLeft, corrY, barWidth, corrHeight, cr, cg, cb)
   }
 
   private drawVerticalBarMode(width: number, height: number): void {
@@ -590,7 +661,7 @@ export class VUMeter {
     const channelGap = Math.max(4, Math.floor(width * 0.08))
     const labelHeight = Math.max(14, Math.floor(height * 0.08))
     const dbHeight = Math.max(14, Math.floor(height * 0.1))
-    const corrHeight = Math.max(10, Math.floor(height * 0.11))
+    const corrHeight = this.options.showCorrelation ? Math.max(10, Math.floor(height * 0.11)) : 0
     const gapY = Math.max(4, Math.floor(height * 0.03))
     const maxMeterWidth = Math.max(4, Math.floor((width - channelGap) / 2))
     const availableMeterWidth = Math.max(8, width - sidePadding * 2 - channelGap)
@@ -615,7 +686,7 @@ export class VUMeter {
     this.drawVerticalMeterBar(ctx, rX, meterTop, meterWidth, meterHeight, this.vuR, this.peakR, cr, cg, cb)
     this.drawCenteredDbLabel(ctx, rX, dbY, meterWidth, dbHeight, this.vuR)
 
-    this.drawCorrelationBar(ctx, corrX, corrY, corrWidth, corrHeight, cr, cg, cb)
+    if (this.options.showCorrelation) this.drawCorrelationBar(ctx, corrX, corrY, corrWidth, corrHeight, cr, cg, cb)
   }
 
   private drawHorizontalMeterBar(
@@ -664,7 +735,7 @@ export class VUMeter {
 
     // Scale ticks (VU units)
     ctx.fillStyle = this.options.scaleColor
-    const tickVus = [-20, -10, -5, -3, -1, 0, 1, 2, 3]
+    const tickVus = [-30, -25, -20, -15, -10, -5, -3, -1, 0, 1, 2, 3]
     for (const vu of tickVus) {
       const tickX = x + classicVuToNormalized(vu) * w
       ctx.fillRect(tickX, y + h - 3, 1, 3)
@@ -712,7 +783,7 @@ export class VUMeter {
     }
 
     ctx.fillStyle = alphaColor(this.options.scaleColor, 0.84)
-    const tickVus = [-20, -10, -5, -3, -1, 0, 1, 2, 3]
+    const tickVus = [-30, -25, -20, -15, -10, -5, -3, -1, 0, 1, 2, 3]
     for (const vu of tickVus) {
       const tickY = y + h - classicVuToNormalized(vu) * h
       ctx.fillRect(x, tickY, w, 1)
@@ -828,8 +899,8 @@ export class VUMeter {
     const startAngle = Math.PI * 1.08
     const endAngle = Math.PI * 1.92
     const spanCos = Math.abs(Math.cos(startAngle))
-    const corrHeight = 19 * faceScale
-    const gap = 4 * faceScale
+    const corrHeight = this.options.showCorrelation ? 19 * faceScale : 0
+    const gap = this.options.showCorrelation ? 4 * faceScale : 0
     const meterAreaHeight = Math.max(1, faceHeight - corrHeight - gap)
     const sidePadding = 11 * faceScale
     const labelFontSize = 26 * faceScale
@@ -904,7 +975,7 @@ export class VUMeter {
 
     const barLeft = Math.max(10 * faceScale, sidePadding)
     const barWidth = Math.max(1, faceWidth - barLeft * 2)
-    this.drawCorrelationBar(ctx, barLeft, meterAreaHeight + gap, barWidth, corrHeight, cr, cg, cb, 0.72, 0.76, 8 * faceScale, 18 * faceScale, 0.24)
+    if (this.options.showCorrelation) this.drawCorrelationBar(ctx, barLeft, meterAreaHeight + gap, barWidth, corrHeight, cr, cg, cb, 0.72, 0.76, 8 * faceScale, 18 * faceScale, 0.24)
     ctx.restore()
   }
 
@@ -941,6 +1012,7 @@ export class VUMeter {
     innerWidth: number,
   ): void {
     const hotAngle = this.vuToNeedleAngle(0, startAngle, endAngle)
+    const quietAngle = this.vuToNeedleAngle(-20, startAngle, endAngle)
     const mainReading = readings[readings.length - 1]
     const leftReading = readings.length > 1 ? readings[0] : null
     if (!mainReading) return
@@ -950,6 +1022,10 @@ export class VUMeter {
     ctx.lineWidth = outerWidth
     ctx.beginPath()
     ctx.ellipse(centerX, centerY, outerRadiusX, outerRadiusY, 0, startAngle, hotAngle)
+    ctx.stroke()
+    ctx.strokeStyle = alphaColor(this.options.needleLeftColor, 0.16)
+    ctx.beginPath()
+    ctx.ellipse(centerX, centerY, outerRadiusX, outerRadiusY, 0, startAngle, quietAngle)
     ctx.stroke()
     ctx.strokeStyle = alphaColor(this.options.clipColor, 0.15)
     ctx.beginPath()
@@ -1061,13 +1137,15 @@ export class VUMeter {
     for (const { vu, label } of CLASSIC_VU_LABELS) {
       const angle = this.vuToNeedleAngle(vu, startAngle, endAngle)
       const isHot = vu >= 0
+      const isQuiet = vu <= -20
       const isMajor = isClassicVuMajorLabel(vu)
       const shouldShowLabel = shouldShowClassicVuLabel(vu)
       const inward = isMajor ? majorInward : minorInward
 
       ctx.strokeStyle = isHot
         ? alphaColor(this.options.clipColor, 1)
-        : alphaColor(this.options.scaleColor, isMajor ? 0.96 : 0.82)
+        : isQuiet ? alphaColor(this.options.needleLeftColor, isMajor ? 0.8 : 0.58)
+          : alphaColor(this.options.scaleColor, isMajor ? 0.96 : 0.82)
       ctx.lineWidth = isMajor
         ? Math.max(2.6, averageRadius * 0.016)
         : Math.max(1.5, averageRadius * 0.0095)
@@ -1082,7 +1160,8 @@ export class VUMeter {
         const labelPoint = this.needleEllipsePoint(centerX, centerY, radiusX, radiusY, angle, outerWidth / 2 + tickOutward + labelFontSize * 0.68)
         ctx.fillStyle = isHot
           ? alphaColor(this.options.clipColor, 1)
-          : alphaColor(this.options.labelColor, 1)
+          : isQuiet ? alphaColor(this.options.needleLeftColor, 0.92)
+            : alphaColor(this.options.labelColor, 1)
         ctx.font = `${isMajor ? 700 : 600} ${isMajor ? labelFontSize : labelFontSize * 0.92}px "JetBrains Mono", monospace`
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'

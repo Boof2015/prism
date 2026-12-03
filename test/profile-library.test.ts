@@ -70,7 +70,7 @@ test('profile file serialization excludes geometry and round-trips with local me
 
   assert.equal(file.format, PROFILE_FILE_FORMAT)
   assert.equal(file.version, PROFILE_FILE_VERSION)
-  assert.equal(file.version, 7)
+  assert.equal(file.version, 8)
   assert.equal('themeId' in file, false)
   assert.equal(JSON.stringify(file).includes('windowBounds'), false)
   assert.equal(JSON.stringify(file).includes('frameTarget'), false)
@@ -209,6 +209,14 @@ test('mergeScopeSettings defaults missing or invalid VU needle channel settings 
   assert.equal(combined.vumeter.needleChannels, 'combined')
   assert.equal(invalid.vumeter.needleChannels, 'stereo')
   assert.equal(missing.vumeter.needleChannels, 'stereo')
+})
+
+test('mergeScopeSettings validates VU gain and noise threshold', () => {
+  assert.equal(mergeScopeSettings({ vumeter: { gainDb: 6, noiseThresholdDb: -42 } }).vumeter.gainDb, 6)
+  assert.equal(mergeScopeSettings({ vumeter: { gainDb: 999, noiseThresholdDb: -999 } }).vumeter.gainDb, 36)
+  assert.equal(mergeScopeSettings({ vumeter: { gainDb: 999, noiseThresholdDb: -999 } }).vumeter.noiseThresholdDb, -60)
+  assert.equal(mergeScopeSettings({}).vumeter.gainDb, 0)
+  assert.equal(mergeScopeSettings({}).vumeter.noiseThresholdDb, -60)
 })
 
 test('mergeScopeSettings normalizes vectorscope zoom without a profile migration', () => {

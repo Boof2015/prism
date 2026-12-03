@@ -14,6 +14,22 @@ export const DEFAULT_VU_METER_NEEDLE_CHANNELS: VUMeterNeedleChannels = 'stereo'
 export const DEFAULT_VU_REFERENCE_DBFS = -14
 export const VU_REFERENCE_MIN_DBFS = -30
 export const VU_REFERENCE_MAX_DBFS = 0
+export const VU_METER_GAIN_MIN_DB = -36
+export const VU_METER_GAIN_MAX_DB = 36
+export const VU_NOISE_THRESHOLD_MIN_DB = -60
+export const VU_NOISE_THRESHOLD_MAX_DB = 0
+
+export function sanitizeVUMeterGainDb(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(VU_METER_GAIN_MAX_DB, Math.max(VU_METER_GAIN_MIN_DB, value))
+    : 0
+}
+
+export function sanitizeVUNoiseThresholdDb(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(VU_NOISE_THRESHOLD_MAX_DB, Math.max(VU_NOISE_THRESHOLD_MIN_DB, value))
+    : VU_NOISE_THRESHOLD_MIN_DB
+}
 
 export interface VUReferencePreset {
   readonly id: string

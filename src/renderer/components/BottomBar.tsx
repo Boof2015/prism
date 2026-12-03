@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type JSX, type WheelEvent } from 'react'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
-import { useAudioStore } from '../stores/audioStore'
+import { INPUT_GAIN_MAX_DB, INPUT_GAIN_MIN_DB, useAudioStore } from '../stores/audioStore'
 import { usePerformanceStore } from '../stores/performanceStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useThemeStore } from '../stores/themeStore'
@@ -29,6 +29,7 @@ const SCOPE_LABELS: Record<ScopeKind, string> = {
   vectorscope: 'Vectorscope',
   spectrogram: 'Spectrogram',
   vumeter: 'VU Meter',
+  pitch: 'Pitch',
   lufsmeter: 'Loudness Meter',
   waveform: 'Waveform',
   nowPlaying: 'Now Playing',
@@ -216,6 +217,7 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
     selectDevice,
     selectDawSource,
     startCapture,
+    stopCapture,
     setInputGain,
     setChannelRouting,
     setRollingCaptureSeconds,
@@ -334,7 +336,7 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
           ? 'Capturing'
           : 'Idle'
 
-  const trimPercent = Math.min(100, Math.max(0, ((inputGainDb + 12) / 24) * 100))
+  const masterGainPercent = Math.min(100, Math.max(0, ((inputGainDb - INPUT_GAIN_MIN_DB) / (INPUT_GAIN_MAX_DB - INPUT_GAIN_MIN_DB)) * 100))
   const roundedDockedRenderFps = Math.max(0, Math.round(dockedRenderFps))
   const themeEntries = Object.entries(themes)
   const themeCredit = resolveThemeCreditDetails(activeTheme)
@@ -603,6 +605,20 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
                     <span className="settings-status-pill__dot" />
                     <span>{indicatorLabel}</span>
                   </div>
+                  <button
+                    type="button"
+                    className="settings-chip"
+                    onClick={() => {
+                      if (isCapturing || captureStatus === 'waiting') {
+                        stopCapture()
+                      } else {
+                        void handleRetryCapture()
+                      }
+                    }}
+                    disabled={captureStatus === 'connecting'}
+                  >
+                    {isCapturing || captureStatus === 'waiting' ? 'Stop' : 'Start'}
+                  </button>
                 </div>
 
                 {captureMessage ? (
@@ -666,12 +682,24 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
                   </div>
                 </div>
               </>
-            ) : null}
+            ) : (
+              <>
+                <span className="bottom-bar__inline-divider" aria-hidden="true" />
+                <div className="bottom-bar__section bottom-bar__section--routing">
+                  <div className="bottom-bar__section-title">Channel Routing</div>
+                  <div className="bottom-bar__section-body settings-info-text">
+                    {captureMode === 'daw'
+                      ? 'Choose a Windows output or input device to route its channels.'
+                      : 'Channel routing requires native capture. Build the Windows audio module to enable it.'}
+                  </div>
+                </div>
+              </>
+            )}
 
             <span className="bottom-bar__inline-divider" aria-hidden="true" />
 
             <div className="bottom-bar__section bottom-bar__section--trim">
-              <div className="bottom-bar__section-title">Trim</div>
+              <div className="bottom-bar__section-title">Master Gain</div>
               <div className="bottom-bar__section-body">
                 <div className="bottom-bar__inline">
                   <span className="bottom-bar__trim-value">
@@ -680,12 +708,12 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
                   <input
                     className="settings-control__range bottom-bar__trim-slider"
                     type="range"
-                    min={-12}
-                    max={12}
+                    min={INPUT_GAIN_MIN_DB}
+                    max={INPUT_GAIN_MAX_DB}
                     step={0.5}
-                    aria-label="Input trim"
+                    aria-label="Master gain for the audio stream"
                     value={inputGainDb}
-                    style={{ '--range-percent': `${trimPercent}%` } as CSSProperties}
+                    style={{ '--range-percent': `${masterGainPercent}%` } as CSSProperties}
                     onChange={(event) => setInputGain(Number(event.target.value))}
                     onDoubleClick={() => setInputGain(0)}
                   />

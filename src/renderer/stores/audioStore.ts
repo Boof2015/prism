@@ -23,8 +23,8 @@ import { encodeAudioClipPayload } from '../../shared/audioClipEncoding'
 import { useUiStore } from './uiStore'
 
 const STORAGE_KEY = 'prism:audio'
-const INPUT_GAIN_MIN_DB = -12
-const INPUT_GAIN_MAX_DB = 12
+export const INPUT_GAIN_MIN_DB = -36
+export const INPUT_GAIN_MAX_DB = 36
 const INPUT_GAIN_STEP_DB = 0.5
 const DEFAULT_SYSTEM_SOURCE_ID = '__default_system_output__'
 const AUDIO_DEVICE_WATCHER_POLL_MS = 5000
