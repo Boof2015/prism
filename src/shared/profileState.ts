@@ -28,7 +28,7 @@ import {
   DEFAULT_SPECTROGRAM_CLARITY_MODE,
   isSpectrogramClarityMode,
 } from '../types/spectrogram'
-import { isVUMeterNeedleChannels, sanitizeVUReferenceDbfs } from '../types/vumeter'
+import { isVUMeterNeedleChannels, sanitizeVUReferenceDbfs, sanitizeVUMeterGainDb, sanitizeVUNoiseThresholdDb } from '../types/vumeter'
 import { clampWaveformScrollSpeed } from '../types/waveform'
 import {
   normalizeScopeDisplayRotation,
@@ -302,6 +302,8 @@ export function mergeScopeSettings(
         ? rawVUMeter.needleChannels
         : DEFAULT_SCOPE_SETTINGS.vumeter.needleChannels,
       referenceDb: sanitizeVUReferenceDbfs(rawVUMeter.referenceDb),
+      gainDb: sanitizeVUMeterGainDb(rawVUMeter.gainDb),
+      noiseThresholdDb: sanitizeVUNoiseThresholdDb(rawVUMeter.noiseThresholdDb),
       lowCutHz: Math.min(19900, Math.max(20, Number(rawVUMeter.lowCutHz) || 20)),
       highCutHz: Math.min(20000, Math.max(20, Number(rawVUMeter.highCutHz) || ((rawVUMeter as { bassMode?: boolean; cutoffHz?: number }).bassMode ? Number((rawVUMeter as { cutoffHz?: number }).cutoffHz) || 120 : 20000))),
       attackMs: Math.min(200, Math.max(1, Number(rawVUMeter.attackMs) || 5)),
@@ -312,8 +314,10 @@ export function mergeScopeSettings(
       ...DEFAULT_SCOPE_SETTINGS.pitch,
       ...rawPitch,
       mode: rawPitch.mode === 'semi-auto' ? 'semi-auto' : 'auto',
-      primaryTargetHz: Math.min(2200, Math.max(40, Number(rawPitch.primaryTargetHz) || DEFAULT_SCOPE_SETTINGS.pitch.primaryTargetHz)),
-      secondaryTargetHz: Math.min(2200, Math.max(40, Number(rawPitch.secondaryTargetHz) || DEFAULT_SCOPE_SETTINGS.pitch.secondaryTargetHz)),
+      primaryTargetHz: Math.min(3000, Math.max(750, Number(rawPitch.primaryTargetHz) || 1000)),
+      secondaryTargetHz: Math.min(500, Math.max(20, Number(rawPitch.secondaryTargetHz) || DEFAULT_SCOPE_SETTINGS.pitch.secondaryTargetHz)),
+      smoothing: Math.min(100, Math.max(0, Number.isFinite(Number(rawPitch.smoothing)) ? Number(rawPitch.smoothing) : DEFAULT_SCOPE_SETTINGS.pitch.smoothing)),
+      fullMode: rawPitch.fullMode === true,
     },
     lufsmeter: {
       ...DEFAULT_SCOPE_SETTINGS.lufsmeter,

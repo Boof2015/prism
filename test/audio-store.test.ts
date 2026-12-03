@@ -716,9 +716,11 @@ test('rolling capture opt-in does not allocate a buffer while capture is idle', 
   }
 })
 
-test('normalizeAudioPreferences clamps out-of-range trim values', () => {
-  assert.deepEqual(normalizeAudioPreferences({ inputGainDb: -18 }), audioPreferences({ inputGainDb: -12 }))
-  assert.deepEqual(normalizeAudioPreferences({ inputGainDb: 18 }), audioPreferences({ inputGainDb: 12 }))
+test('normalizeAudioPreferences supports a wider master gain range and clamps outliers', () => {
+  assert.deepEqual(normalizeAudioPreferences({ inputGainDb: -18 }), audioPreferences({ inputGainDb: -18 }))
+  assert.deepEqual(normalizeAudioPreferences({ inputGainDb: 18 }), audioPreferences({ inputGainDb: 18 }))
+  assert.deepEqual(normalizeAudioPreferences({ inputGainDb: -99 }), audioPreferences({ inputGainDb: -36 }))
+  assert.deepEqual(normalizeAudioPreferences({ inputGainDb: 99 }), audioPreferences({ inputGainDb: 36 }))
 })
 
 test('normalizeAudioPreferences rounds trim values to 0.5 dB steps', () => {

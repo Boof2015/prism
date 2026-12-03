@@ -148,6 +148,7 @@ import { Vectorscope, type VectorscopeMode } from '../src/renderer/visualizers/V
 import { Waveform } from '../src/renderer/visualizers/Waveform'
 import {
   VUMeter,
+  applyVUMeterGainAndThreshold,
   VU_NEEDLE_FACE_HEIGHT_CSS_PX,
   VU_NEEDLE_FACE_WIDTH_CSS_PX,
   classicVuToNormalized,
@@ -4367,9 +4368,11 @@ test('VUMeter shared needle helpers map dBFS to a classic VU face', () => {
   assert.equal(dbfsToClassicVu(-14), 0)
   assert.equal(dbfsToClassicVu(-11), 3)
   assert.equal(dbfsToClassicVu(-15), -1)
-  assert.equal(dbfsToClassicVu(-40), -20)
-  assertAlmostEqual(classicVuToNormalized(-20), 0, 1e-12, '-20 VU should start the scale')
-  assertAlmostEqual(classicVuToNormalized(0), 0.81, 1e-12, '0 VU should sit near the hot zone')
+  assert.equal(dbfsToClassicVu(-44), -30)
+  assert.equal(dbfsToClassicVu(-40), -26)
+  assertAlmostEqual(classicVuToNormalized(-30), 0, 1e-12, '-30 VU should start the scale')
+  assertAlmostEqual(classicVuToNormalized(-20), 0.14, 1e-12, '-20 VU should have its own quiet-zone position')
+  assertAlmostEqual(classicVuToNormalized(0), 0.80, 1e-12, '0 VU should sit near the hot zone')
   assertAlmostEqual(classicVuToNormalized(3), 1, 1e-12, '+3 VU should end the scale')
 })
 
@@ -4435,7 +4438,7 @@ test('VUMeter needle face renders a readable primary scale without redundant inn
   }
 
   const full = renderNeedleFace(560, 360, 'stereo')
-  const fullColdEndpoint = full.fillTexts.find((text) => text.text === '20' && text.font.startsWith('700 '))
+  const fullColdEndpoint = full.fillTexts.find((text) => text.text === '30' && text.font.startsWith('700 '))
   const fullMajor = full.fillTexts.find((text) => text.text === '+3')
   const fullIntermediate = full.fillTexts.find((text) => text.text === '5')
   const fullLeftLabel = full.fillTexts.find((text) => text.text === 'L')
@@ -4459,9 +4462,9 @@ test('VUMeter needle face renders a readable primary scale without redundant inn
   )
   assert.ok(full.arcs.some((arc) => arc.radius > 5))
 
-  const fullScaleTicks = full.lineStrokes.slice(0, 12)
+  const fullScaleTicks = full.lineStrokes.slice(0, 15)
   const fullColdTickStart = fullScaleTicks[0]?.commands[0]
-  const fullHotTickStart = fullScaleTicks[11]?.commands[0]
+  const fullHotTickStart = fullScaleTicks[14]?.commands[0]
   assert.equal(fullColdTickStart?.kind, 'moveTo')
   assert.equal(fullHotTickStart?.kind, 'moveTo')
   assert.ok((fullColdEndpoint?.x ?? Number.POSITIVE_INFINITY) < (fullColdTickStart?.x ?? Number.NEGATIVE_INFINITY))
@@ -4474,7 +4477,7 @@ test('VUMeter needle face renders a readable primary scale without redundant inn
   assert.ok(majorTick.lineWidth > minorTick.lineWidth)
 
   const compact = renderNeedleFace(280, 180, 'combined')
-  const compactColdEndpoint = compact.fillTexts.find((text) => text.text === '20' && text.font.startsWith('700 '))
+  const compactColdEndpoint = compact.fillTexts.find((text) => text.text === '30' && text.font.startsWith('700 '))
   const compactMajor = compact.fillTexts.find((text) => text.text === '+3')
   const compactIntermediate = compact.fillTexts.find((text) => text.text === '5')
   const compactReadoutValue = compact.fillTexts.find((text) => text.text === '-∞')
@@ -4489,7 +4492,7 @@ test('VUMeter needle face renders a readable primary scale without redundant inn
   assert.equal(compactReadoutValue?.font, '600 9.75px "JetBrains Mono", monospace')
   assert.equal(compactReadoutUnit?.font, '600 5.75px "JetBrains Mono", monospace')
   assert.equal(compact.fillTexts.some((text) => ['40', '60', '80', '100'].includes(text.text)), false)
-  assert.equal(compactPrimaryLabels.length, 9)
+  assert.equal(compactPrimaryLabels.length, 10)
   for (const label of compactPrimaryLabels) {
     const fontSize = Number(label.font.match(/(\d+(?:\.\d+)?)px/)?.[1] ?? 0)
     const halfLabelWidth = label.text.length * fontSize * 0.62 / 2
@@ -4498,9 +4501,9 @@ test('VUMeter needle face renders a readable primary scale without redundant inn
     assert.ok(label.y >= 0 && label.y <= 180)
   }
 
-  const compactScaleTicks = compact.lineStrokes.slice(0, 12)
+  const compactScaleTicks = compact.lineStrokes.slice(0, 15)
   const compactColdTickStart = compactScaleTicks[0]?.commands[0]
-  const compactHotTickStart = compactScaleTicks[11]?.commands[0]
+  const compactHotTickStart = compactScaleTicks[14]?.commands[0]
   assert.ok((compactColdEndpoint?.x ?? Number.POSITIVE_INFINITY) < (compactColdTickStart?.x ?? Number.NEGATIVE_INFINITY))
   assert.ok((compactMajor?.x ?? Number.NEGATIVE_INFINITY) > (compactHotTickStart?.x ?? Number.POSITIVE_INFINITY))
 })
@@ -4555,7 +4558,14 @@ test('VUMeter dBFS-to-VU mapping honors custom references', () => {
   assert.equal(dbfsToClassicVu(-15, -18), 3)
   // K-10 (loud masters)
   assert.equal(dbfsToClassicVu(-10, -10), 0)
-  assert.equal(dbfsToClassicVu(-30, -10), -20)
+  assert.equal(dbfsToClassicVu(-40, -10), -30)
+})
+
+test('VU meter gain shifts measured dB while its threshold silences quiet readings', () => {
+  assert.equal(applyVUMeterGainAndThreshold(-24, 6, -30), -18)
+  assert.equal(applyVUMeterGainAndThreshold(-48, 6, -40), -60)
+  assert.equal(applyVUMeterGainAndThreshold(-60, 24, -60), -60)
+  assert.equal(applyVUMeterGainAndThreshold(-12, 0, -60), -12)
 })
 
 test('scopeSummary includes only waveform display modes', () => {
@@ -6843,6 +6853,26 @@ test('VUMeter draws from native DSP snapshots when available', () => {
       recorder.fillRects.some((rect) => rect.fillStyle === 'rgba(255, 0, 96, 0.82)'),
       true,
     )
+  } finally {
+    meter.dispose()
+  }
+})
+
+test('VUMeter gain and threshold change the displayed dB readings', () => {
+  const recorder = createFakeCanvasRecorder()
+  const dataSource = {
+    getPendingVUMeterSamples: () => [],
+    getSampleRate: () => 48000,
+    isPlaying: () => true,
+    subscribeToSessionChanges: () => () => {},
+  }
+  const nativeAnalyzer = createFakeVUMeterNativeAnalyzer({ vuLDb: -12.4, vuRDb: -24, peakLDb: -3, peakRDb: -18 })
+  const meter = new VUMeter(createFakeCanvas(recorder), { dataSource, nativeAnalyzer, gainDb: 6, noiseThresholdDb: -15 })
+  try {
+    ;(meter as unknown as { drawFrame: () => void }).drawFrame()
+    assert.equal(recorder.fillTexts.some((text) => text.text === '-6.4'), true)
+    assert.equal(recorder.fillTexts.some((text) => text.text === '-∞'), true)
+    assert.equal(recorder.fillTexts.some((text) => text.text === '-12.4'), false)
   } finally {
     meter.dispose()
   }

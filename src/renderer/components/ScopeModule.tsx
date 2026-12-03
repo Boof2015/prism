@@ -298,6 +298,8 @@ export function scopeSettingsToOptions(
         orientation: s.orientation,
         needleChannels: s.needleChannels,
         referenceDb: s.referenceDb,
+        gainDb: s.gainDb,
+        noiseThresholdDb: s.noiseThresholdDb,
         lowCutHz: s.lowCutHz,
         highCutHz: s.highCutHz,
         attackMs: s.attackMs,

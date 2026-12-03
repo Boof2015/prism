@@ -93,6 +93,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppBuildInfo: () => ipcRenderer.invoke('app:get-build-info') as Promise<AppBuildInfo>,
   requestMicrophoneAccess: () => ipcRenderer.invoke('audio:request-microphone-access') as Promise<boolean>,
   minimize: () => ipcRenderer.send('window:minimize'),
+  toggleFullScreen: () => ipcRenderer.invoke('window:toggle-full-screen') as Promise<boolean>,
+  isFullScreen: () => ipcRenderer.invoke('window:is-full-screen') as Promise<boolean>,
   close: () => ipcRenderer.send('window:close'),
   desktopIntegration: {
     get: () => ipcRenderer.invoke('desktop-integration:get') as Promise<DesktopIntegrationSnapshot>,
@@ -240,6 +242,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_event: Electron.IpcRendererEvent, isOnTop: boolean): void => callback(isOnTop)
     ipcRenderer.on('window:always-on-top-changed', handler)
     return () => ipcRenderer.removeListener('window:always-on-top-changed', handler)
+  },
+  onFullScreenChanged: (callback: (isFullScreen: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, isFullScreen: boolean): void => callback(isFullScreen)
+    ipcRenderer.on('window:full-screen-changed', handler)
+    return () => ipcRenderer.removeListener('window:full-screen-changed', handler)
   },
   onWindowBackgroundChanged: (callback: (snapshot: WindowBackgroundSnapshot) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, snapshot: WindowBackgroundSnapshot): void => callback(snapshot)

@@ -68,6 +68,8 @@ declare global {
       getAppBuildInfo: () => Promise<AppBuildInfo>
       requestMicrophoneAccess: () => Promise<boolean>
       minimize: () => void
+      toggleFullScreen: () => Promise<boolean>
+      isFullScreen: () => Promise<boolean>
       close: () => void
       desktopIntegration: {
         get: () => Promise<DesktopIntegrationSnapshot>
@@ -148,6 +150,7 @@ declare global {
       sendLinkedAnalysisMessage: (message: LinkedAnalysisMessage) => void
       onLinkedAnalysisMessage: (callback: (message: LinkedAnalysisMessage) => void) => () => void
       onAlwaysOnTopChanged: (callback: (isOnTop: boolean) => void) => () => void
+      onFullScreenChanged: (callback: (isFullScreen: boolean) => void) => () => void
       onWindowBackgroundChanged: (callback: (snapshot: WindowBackgroundSnapshot) => void) => () => void
       onMainWindowBoundsChanged: (callback: (bounds: WindowBounds) => void) => () => void
       onNowPlayingStateChanged: (callback: (state: NowPlayingState) => void) => () => void

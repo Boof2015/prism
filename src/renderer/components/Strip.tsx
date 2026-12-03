@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type MouseEvent as ReactMouseEvent } from 'react'
 import { useSettingsStore } from '../stores/settingsStore'
 import { SCOPE_LABELS, isAudioScopeKind, type ScopeKind } from '../../types/scope'
 import type { WindowBounds } from '../../types/popout'
@@ -84,6 +84,26 @@ export default function Strip({
   }, [dockedScopes, moduleInstances, workspaceOrder])
   const workspacePosition = useMemo(() => new Map(workspaceKeys.map((key, index) => [key, index])), [workspaceKeys])
   const [draggingKey, setDraggingKey] = useState<string | null>(null)
+  const rightDraggingRef = useRef(false)
+  const startRightDrag = useCallback((event: ReactMouseEvent<HTMLDivElement>, key: string) => {
+    if (event.button !== 2) return
+    event.preventDefault()
+    rightDraggingRef.current = true
+    setDraggingKey(key)
+  }, [])
+  useEffect(() => {
+    const stopRightDrag = (): void => {
+      if (!rightDraggingRef.current) return
+      rightDraggingRef.current = false
+      setDraggingKey(null)
+    }
+    window.addEventListener('mouseup', stopRightDrag)
+    window.addEventListener('blur', stopRightDrag)
+    return () => {
+      window.removeEventListener('mouseup', stopRightDrag)
+      window.removeEventListener('blur', stopRightDrag)
+    }
+  }, [])
   const moveWorkspaceTile = useCallback((targetKey: string) => {
     if (!draggingKey || draggingKey === targetKey) return
     const next = workspaceKeys.filter((key) => key !== draggingKey)
@@ -91,6 +111,15 @@ export default function Strip({
     if (next.every((key, index) => key === workspaceKeys[index])) return
     setWorkspaceOrder(next)
   }, [draggingKey, setWorkspaceOrder, workspaceKeys])
+  const continueRightDrag = useCallback((event: ReactMouseEvent<HTMLDivElement>, targetKey: string) => {
+    if (!rightDraggingRef.current) return
+    if (!(event.buttons & 2)) {
+      rightDraggingRef.current = false
+      setDraggingKey(null)
+      return
+    }
+    moveWorkspaceTile(targetKey)
+  }, [moveWorkspaceTile])
   const shiftWorkspaceTile = useCallback((key: string, direction: -1 | 1) => {
     const index = workspaceKeys.indexOf(key)
     const nextIndex = index + direction
@@ -287,7 +316,7 @@ export default function Strip({
   }, [onMeasurementActiveChange])
 
   return (
-    <div ref={stripRef} className="scope-strip">
+    <div ref={stripRef} className={`scope-strip ${draggingKey ? 'is-dragging' : ''}`}>
       <div ref={gridRef} className="scope-strip__grid">
         {dockedScopes.map((kind, index) => (
           <div
@@ -298,6 +327,9 @@ export default function Strip({
             className="scope-strip__cell"
             style={{ order: workspacePosition.get(`scope:${kind}`) ?? index, gridColumn: `span ${workspaceSpans[`scope:${kind}`]?.columns ?? 1}`, gridRow: `span ${workspaceSpans[`scope:${kind}`]?.rows ?? 1}` }}
             onDragOver={(event) => { event.preventDefault(); moveWorkspaceTile(`scope:${kind}`) }}
+            onMouseDownCapture={(event) => startRightDrag(event, `scope:${kind}`)}
+            onMouseMoveCapture={(event) => continueRightDrag(event, `scope:${kind}`)}
+            onContextMenu={(event) => event.preventDefault()}
           >
             <button type="button" draggable className="scope-strip__drag-button" title="Drag module" onDragStart={() => setDraggingKey(`scope:${kind}`)} onDragEnd={() => setDraggingKey(null)}>⠿</button>
             <button type="button" className="scope-strip__span-button scope-strip__span-button--width" title="Cycle width" onClick={() => { const span = workspaceSpans[`scope:${kind}`] ?? { columns: 1, rows: 1 }; setWorkspaceSpan(`scope:${kind}`, span.columns % 3 + 1, span.rows) }}>W{workspaceSpans[`scope:${kind}`]?.columns ?? 1}</button>
@@ -354,7 +386,7 @@ export default function Strip({
           </div>
         ))}
         {moduleInstances.map((instance, index) => (
-          <div key={instance.id} className="scope-strip__cell" style={{ order: workspacePosition.get(`instance:${instance.id}`) ?? dockedScopes.length + index, gridColumn: `span ${workspaceSpans[`instance:${instance.id}`]?.columns ?? 1}`, gridRow: `span ${workspaceSpans[`instance:${instance.id}`]?.rows ?? 1}` }} onDragOver={(event) => { event.preventDefault(); moveWorkspaceTile(`instance:${instance.id}`) }}>
+          <div key={instance.id} className="scope-strip__cell" style={{ order: workspacePosition.get(`instance:${instance.id}`) ?? dockedScopes.length + index, gridColumn: `span ${workspaceSpans[`instance:${instance.id}`]?.columns ?? 1}`, gridRow: `span ${workspaceSpans[`instance:${instance.id}`]?.rows ?? 1}` }} onDragOver={(event) => { event.preventDefault(); moveWorkspaceTile(`instance:${instance.id}`) }} onMouseDownCapture={(event) => startRightDrag(event, `instance:${instance.id}`)} onMouseMoveCapture={(event) => continueRightDrag(event, `instance:${instance.id}`)} onContextMenu={(event) => event.preventDefault()}>
             <button type="button" draggable className="scope-strip__drag-button" title="Drag module" onDragStart={() => setDraggingKey(`instance:${instance.id}`)} onDragEnd={() => setDraggingKey(null)}>⠿</button>
             <div className="scope-strip__reorder-controls">
               <button type="button" className="scope-strip__reorder-button" aria-label="Move instance left" disabled={workspacePosition.get(`instance:${instance.id}`) === 0} onClick={() => shiftWorkspaceTile(`instance:${instance.id}`, -1)}>←</button>

@@ -211,6 +211,14 @@ test('mergeScopeSettings defaults missing or invalid VU needle channel settings 
   assert.equal(missing.vumeter.needleChannels, 'stereo')
 })
 
+test('mergeScopeSettings validates VU gain and noise threshold', () => {
+  assert.equal(mergeScopeSettings({ vumeter: { gainDb: 6, noiseThresholdDb: -42 } }).vumeter.gainDb, 6)
+  assert.equal(mergeScopeSettings({ vumeter: { gainDb: 999, noiseThresholdDb: -999 } }).vumeter.gainDb, 36)
+  assert.equal(mergeScopeSettings({ vumeter: { gainDb: 999, noiseThresholdDb: -999 } }).vumeter.noiseThresholdDb, -60)
+  assert.equal(mergeScopeSettings({}).vumeter.gainDb, 0)
+  assert.equal(mergeScopeSettings({}).vumeter.noiseThresholdDb, -60)
+})
+
 test('mergeScopeSettings normalizes vectorscope zoom without a profile migration', () => {
   assert.equal(mergeScopeSettings({ vectorscope: { zoomDb: 6.49 } }).vectorscope.zoomDb, 6)
   assert.equal(mergeScopeSettings({ vectorscope: { zoomDb: 6.5 } }).vectorscope.zoomDb, 7)

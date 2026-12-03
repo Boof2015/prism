@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type JSX, type WheelEvent } from 'react'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
-import { useAudioStore } from '../stores/audioStore'
+import { INPUT_GAIN_MAX_DB, INPUT_GAIN_MIN_DB, useAudioStore } from '../stores/audioStore'
 import { usePerformanceStore } from '../stores/performanceStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useThemeStore } from '../stores/themeStore'
@@ -336,7 +336,7 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
           ? 'Capturing'
           : 'Idle'
 
-  const trimPercent = Math.min(100, Math.max(0, ((inputGainDb + 12) / 24) * 100))
+  const masterGainPercent = Math.min(100, Math.max(0, ((inputGainDb - INPUT_GAIN_MIN_DB) / (INPUT_GAIN_MAX_DB - INPUT_GAIN_MIN_DB)) * 100))
   const roundedDockedRenderFps = Math.max(0, Math.round(dockedRenderFps))
   const themeEntries = Object.entries(themes)
   const themeCredit = resolveThemeCreditDetails(activeTheme)
@@ -699,7 +699,7 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
             <span className="bottom-bar__inline-divider" aria-hidden="true" />
 
             <div className="bottom-bar__section bottom-bar__section--trim">
-              <div className="bottom-bar__section-title">Trim</div>
+              <div className="bottom-bar__section-title">Master Gain</div>
               <div className="bottom-bar__section-body">
                 <div className="bottom-bar__inline">
                   <span className="bottom-bar__trim-value">
@@ -708,12 +708,12 @@ export default function BottomBar({ onClose, onHeightChange }: BottomBarProps): 
                   <input
                     className="settings-control__range bottom-bar__trim-slider"
                     type="range"
-                    min={-12}
-                    max={12}
+                    min={INPUT_GAIN_MIN_DB}
+                    max={INPUT_GAIN_MAX_DB}
                     step={0.5}
-                    aria-label="Input trim"
+                    aria-label="Master gain for the audio stream"
                     value={inputGainDb}
-                    style={{ '--range-percent': `${trimPercent}%` } as CSSProperties}
+                    style={{ '--range-percent': `${masterGainPercent}%` } as CSSProperties}
                     onChange={(event) => setInputGain(Number(event.target.value))}
                     onDoubleClick={() => setInputGain(0)}
                   />

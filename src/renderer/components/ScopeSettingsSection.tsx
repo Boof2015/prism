@@ -18,6 +18,10 @@ import {
 } from '../../types/spectrogram'
 import {
   DEFAULT_VU_REFERENCE_DBFS,
+  VU_METER_GAIN_MAX_DB,
+  VU_METER_GAIN_MIN_DB,
+  VU_NOISE_THRESHOLD_MAX_DB,
+  VU_NOISE_THRESHOLD_MIN_DB,
   VU_REFERENCE_MAX_DBFS,
   VU_REFERENCE_MIN_DBFS,
   VU_REFERENCE_PRESETS,
@@ -137,11 +141,12 @@ export function scopeSummary(kind: ScopeKind, settings: ScopeSettings[ScopeKind]
       const base = scopeSettings.mode === 'needle'
         ? `${scopeSettings.mode.toUpperCase()} · ${scopeSettings.needleChannels.toUpperCase()}`
         : `${scopeSettings.mode.toUpperCase()} · ${scopeSettings.orientation.toUpperCase()}`
-      return `${base} · ${refLabel}`
+      const gainLabel = scopeSettings.gainDb ? ` · ${scopeSettings.gainDb > 0 ? '+' : ''}${scopeSettings.gainDb.toFixed(1)} dB gain` : ''
+      return `${base} · ${refLabel}${gainLabel}`
     }
     case 'pitch': {
       const current = settings as ScopeSettings['pitch']
-      return current.mode === 'auto' ? 'Auto · vocal + bass' : `Targets ${current.primaryTargetHz} / ${current.secondaryTargetHz} Hz`
+      return `${current.fullMode ? 'Full · three needles' : 'Single needle'} · ${current.mode === 'auto' ? 'Auto' : `Target ${current.secondaryTargetHz} Hz`}`
     }
     case 'lufsmeter':
       return `${lufsReadoutLabel((settings as ScopeSettings['lufsmeter']).readout)} LUFS`
@@ -763,6 +768,8 @@ export default function ScopeSettingsSection({
               <RangeControl label="High Cut" value={Math.round(1000 * Math.log((current.highCutHz ?? 20000) / 20) / Math.log(1000))} valueLabel={`${current.highCutHz ?? 20000} Hz`} min={0} max={1000} step={1} onChange={(value) => { const hz = 20 * 1000 ** (value / 1000); onUpdate('vumeter', { highCutHz: Math.max(current.lowCutHz ?? 20, hz < 1000 ? Math.round(hz) : Math.round(hz / 100) * 100) }) }} />
               <RangeControl label="Attack" value={current.attackMs ?? 5} valueLabel={`${current.attackMs ?? 5} ms`} min={1} max={200} step={1} onChange={(value) => onUpdate('vumeter', { attackMs: value })} />
               <RangeControl label="Release" value={current.releaseMs ?? 180} valueLabel={`${current.releaseMs ?? 180} ms`} min={1} max={2000} step={1} onChange={(value) => onUpdate('vumeter', { releaseMs: value })} />
+              <RangeControl label="Meter Gain" value={current.gainDb ?? 0} valueLabel={`${(current.gainDb ?? 0) > 0 ? '+' : ''}${(current.gainDb ?? 0).toFixed(1)} dB`} min={VU_METER_GAIN_MIN_DB} max={VU_METER_GAIN_MAX_DB} step={0.5} onChange={(value) => onUpdate('vumeter', { gainDb: value })} />
+              <RangeControl label="Noise Threshold" value={current.noiseThresholdDb ?? -60} valueLabel={(current.noiseThresholdDb ?? -60) <= -60 ? 'Off' : `${(current.noiseThresholdDb ?? -60).toFixed(0)} dBFS`} min={VU_NOISE_THRESHOLD_MIN_DB} max={VU_NOISE_THRESHOLD_MAX_DB} step={1} onChange={(value) => onUpdate('vumeter', { noiseThresholdDb: value })} />
               <SelectControl
                 label="Mode"
                 value={current.mode}
@@ -828,12 +835,14 @@ export default function ScopeSettingsSection({
         {kind === 'pitch' && (() => {
           const current = settings as ScopeSettings['pitch']
           return <>
+            <ToggleGroup label="Needles"><ToggleChip label="Full mode" active={current.fullMode === true} onClick={() => onUpdate('pitch', { fullMode: !current.fullMode })} /></ToggleGroup>
             <SelectControl label="Detection" value={current.mode} onChange={(value) => onUpdate('pitch', { mode: value as ScopeSettings['pitch']['mode'] })}>
-              <option value="auto">Auto (vocal + bass)</option><option value="semi-auto">Semi-auto (targeted)</option>
+              <option value="auto">Auto (bass + lower instruments)</option><option value="semi-auto">Target range</option>
             </SelectControl>
+            <RangeControl label="Smoothing" value={current.smoothing ?? 50} valueLabel={`${current.smoothing ?? 50}%`} min={0} max={100} step={1} onChange={(value) => onUpdate('pitch', { smoothing: value })} />
             {current.mode === 'semi-auto' && <>
-              <RangeControl label="Main target" value={current.primaryTargetHz} valueLabel={`${current.primaryTargetHz.toFixed(0)} Hz`} min={40} max={2200} step={1} onChange={(value) => onUpdate('pitch', { primaryTargetHz: value })} />
-              <RangeControl label="Secondary target" value={current.secondaryTargetHz} valueLabel={`${current.secondaryTargetHz.toFixed(0)} Hz`} min={40} max={2200} step={1} onChange={(value) => onUpdate('pitch', { secondaryTargetHz: value })} />
+              <RangeControl label={current.fullMode ? 'Bass target' : 'Target'} value={Math.min(current.fullMode ? 125 : 500, current.secondaryTargetHz)} valueLabel={`${Math.min(current.fullMode ? 125 : 500, current.secondaryTargetHz).toFixed(0)} Hz`} min={20} max={current.fullMode ? 125 : 500} step={1} onChange={(value) => onUpdate('pitch', { secondaryTargetHz: value })} />
+              {current.fullMode && <RangeControl label="High target" value={current.primaryTargetHz} valueLabel={`${current.primaryTargetHz.toFixed(0)} Hz`} min={750} max={3000} step={1} onChange={(value) => onUpdate('pitch', { primaryTargetHz: value })} />}
             </>}
           </>
         })()}

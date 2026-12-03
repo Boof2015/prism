@@ -7,7 +7,7 @@ export type ModuleInstanceKind = AudioScopeKind | 'bassvumeter'
 export type BassVUMeterSettings = ScopeSettings['vumeter'] & { cutoffHz?: number }
 
 export const DEFAULT_BASS_VU_SETTINGS: BassVUMeterSettings = {
-  ...({ mode: 'bar', lowCutHz: 20, highCutHz: 120, attackMs: 5, releaseMs: 180, showCorrelation: true, orientation: 'horizontal', needleChannels: 'stereo', referenceDb: -18 } satisfies ScopeSettings['vumeter']),
+  ...({ mode: 'bar', lowCutHz: 20, highCutHz: 120, attackMs: 5, releaseMs: 180, showCorrelation: true, orientation: 'horizontal', needleChannels: 'stereo', referenceDb: -18, gainDb: 0, noiseThresholdDb: -60 } satisfies ScopeSettings['vumeter']),
   cutoffHz: 120,
 }
 

@@ -18,6 +18,8 @@ import {
   DEFAULT_VU_METER_NEEDLE_CHANNELS,
   DEFAULT_VU_METER_ORIENTATION,
   DEFAULT_VU_REFERENCE_DBFS,
+  sanitizeVUMeterGainDb,
+  sanitizeVUNoiseThresholdDb,
   type VUMeterNeedleChannels,
   type VUMeterMode,
   type VUMeterOrientation,
@@ -47,6 +49,8 @@ export interface VUMeterOptions {
   needleCombinedColor?: string
   needleChannels?: VUMeterNeedleChannels
   referenceDb?: number
+  gainDb?: number
+  noiseThresholdDb?: number
   dataSource?: VUMeterDataSource
   frameScheduler?: FrameScheduler
   nativeAnalyzer?: VUMeterNativeAnalyzer | null
@@ -74,6 +78,8 @@ const defaultOptions: ResolvedVUMeterOptions = {
   needleCombinedColor: '#f4f8ff',
   needleChannels: DEFAULT_VU_METER_NEEDLE_CHANNELS,
   referenceDb: DEFAULT_VU_REFERENCE_DBFS,
+  gainDb: 0,
+  noiseThresholdDb: -60,
 }
 
 const defaultVUMeterDataSource: VUMeterDataSource = {
@@ -177,10 +183,13 @@ export function resolveVUNeedleFaceLayout(
   }
 }
 
-export const CLASSIC_VU_MIN = -20
+export const CLASSIC_VU_MIN = -30
 export const CLASSIC_VU_MAX = 3
 export const CLASSIC_VU_LABELS: ReadonlyArray<{ vu: number; label: string }> = [
+  { vu: -30, label: '30' },
+  { vu: -25, label: '25' },
   { vu: -20, label: '20' },
+  { vu: -15, label: '15' },
   { vu: -10, label: '10' },
   { vu: -7, label: '7' },
   { vu: -5, label: '5' },
@@ -195,7 +204,7 @@ export const CLASSIC_VU_LABELS: ReadonlyArray<{ vu: number; label: string }> = [
 ]
 
 function isClassicVuMajorLabel(vu: number): boolean {
-  return vu <= -10 || vu === 0 || vu > 0
+  return vu === -30 || vu === -20 || vu === -10 || vu === 0 || vu > 0
 }
 
 function shouldShowClassicVuLabel(vu: number): boolean {
@@ -203,16 +212,19 @@ function shouldShowClassicVuLabel(vu: number): boolean {
 }
 
 const CLASSIC_VU_ANCHORS: ReadonlyArray<{ vu: number; position: number }> = [
-  { vu: -20, position: 0 },
-  { vu: -10, position: 0.24 },
-  { vu: -7, position: 0.36 },
-  { vu: -5, position: 0.46 },
-  { vu: -4, position: 0.53 },
-  { vu: -3, position: 0.60 },
-  { vu: -2, position: 0.67 },
+  { vu: -30, position: 0 },
+  { vu: -25, position: 0.07 },
+  { vu: -20, position: 0.14 },
+  { vu: -15, position: 0.22 },
+  { vu: -10, position: 0.32 },
+  { vu: -7, position: 0.42 },
+  { vu: -5, position: 0.50 },
+  { vu: -4, position: 0.56 },
+  { vu: -3, position: 0.62 },
+  { vu: -2, position: 0.68 },
   { vu: -1, position: 0.74 },
-  { vu: 0, position: 0.81 },
-  { vu: 1, position: 0.88 },
+  { vu: 0, position: 0.80 },
+  { vu: 1, position: 0.87 },
   { vu: 2, position: 0.94 },
   { vu: 3, position: 1 },
 ]
@@ -230,6 +242,14 @@ export function dbfsToClassicVu(db: number, referenceDb: number = DEFAULT_VU_REF
     return CLASSIC_VU_MIN
   }
   return clamp(db - referenceDb, CLASSIC_VU_MIN, CLASSIC_VU_MAX)
+}
+
+export function applyVUMeterGainAndThreshold(db: number, gainDb: number, noiseThresholdDb: number): number {
+  if (!Number.isFinite(db) || db <= VU_METER_MIN_DB) return VU_METER_MIN_DB
+  const gained = db + sanitizeVUMeterGainDb(gainDb)
+  return gained < sanitizeVUNoiseThresholdDb(noiseThresholdDb) || gained <= VU_METER_MIN_DB
+    ? VU_METER_MIN_DB
+    : gained
 }
 
 export function classicVuToNormalized(vu: number): number {
@@ -363,7 +383,10 @@ export class VUMeter {
     this.ctx = ctx
 
     const { dataSource, frameScheduler, nativeAnalyzer, ...optionOverrides } = options
-    this.options = { ...defaultOptions, ...optionOverrides }
+    this.options = { ...defaultOptions, ...optionOverrides,
+      gainDb: sanitizeVUMeterGainDb(optionOverrides.gainDb),
+      noiseThresholdDb: sanitizeVUNoiseThresholdDb(optionOverrides.noiseThresholdDb),
+    }
     this.dataSource = dataSource ?? defaultVUMeterDataSource
     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeVUMeter : nativeAnalyzer
     this.meterBallistics = new VUMeterBallistics(this.dataSource.getSampleRate())
@@ -400,7 +423,10 @@ export class VUMeter {
 
   setOptions(options: Partial<VUMeterOptions>): void {
     const { dataSource, frameScheduler: _frameScheduler, nativeAnalyzer, ...optionUpdates } = options
-    this.options = { ...this.options, ...optionUpdates }
+    this.options = { ...this.options, ...optionUpdates,
+      gainDb: sanitizeVUMeterGainDb(optionUpdates.gainDb ?? this.options.gainDb),
+      noiseThresholdDb: sanitizeVUNoiseThresholdDb(optionUpdates.noiseThresholdDb ?? this.options.noiseThresholdDb),
+    }
     this.meterBallistics.setResponse(this.options.attackMs, this.options.releaseMs)
     let didReset = false
     if (nativeAnalyzer !== undefined && nativeAnalyzer !== this.nativeAnalyzer) {
@@ -441,11 +467,13 @@ export class VUMeter {
   }
 
   private applySnapshot(snapshot: VUMeterSnapshot): void {
-    this.vuL = snapshot.vuLDb
-    this.vuR = snapshot.vuRDb
-    this.peakL = snapshot.peakLDb
-    this.peakR = snapshot.peakRDb
-    this.correlation = snapshot.correlation
+    const gain = this.options.gainDb
+    const threshold = this.options.noiseThresholdDb
+    this.vuL = applyVUMeterGainAndThreshold(snapshot.vuLDb, gain, threshold)
+    this.vuR = applyVUMeterGainAndThreshold(snapshot.vuRDb, gain, threshold)
+    this.peakL = applyVUMeterGainAndThreshold(snapshot.peakLDb, gain, threshold)
+    this.peakR = applyVUMeterGainAndThreshold(snapshot.peakRDb, gain, threshold)
+    this.correlation = this.vuL <= VU_METER_MIN_DB && this.vuR <= VU_METER_MIN_DB ? 0 : snapshot.correlation
   }
 
   private resetNeedleVisuals(): void {
@@ -707,7 +735,7 @@ export class VUMeter {
 
     // Scale ticks (VU units)
     ctx.fillStyle = this.options.scaleColor
-    const tickVus = [-20, -10, -5, -3, -1, 0, 1, 2, 3]
+    const tickVus = [-30, -25, -20, -15, -10, -5, -3, -1, 0, 1, 2, 3]
     for (const vu of tickVus) {
       const tickX = x + classicVuToNormalized(vu) * w
       ctx.fillRect(tickX, y + h - 3, 1, 3)
@@ -755,7 +783,7 @@ export class VUMeter {
     }
 
     ctx.fillStyle = alphaColor(this.options.scaleColor, 0.84)
-    const tickVus = [-20, -10, -5, -3, -1, 0, 1, 2, 3]
+    const tickVus = [-30, -25, -20, -15, -10, -5, -3, -1, 0, 1, 2, 3]
     for (const vu of tickVus) {
       const tickY = y + h - classicVuToNormalized(vu) * h
       ctx.fillRect(x, tickY, w, 1)
@@ -984,6 +1012,7 @@ export class VUMeter {
     innerWidth: number,
   ): void {
     const hotAngle = this.vuToNeedleAngle(0, startAngle, endAngle)
+    const quietAngle = this.vuToNeedleAngle(-20, startAngle, endAngle)
     const mainReading = readings[readings.length - 1]
     const leftReading = readings.length > 1 ? readings[0] : null
     if (!mainReading) return
@@ -993,6 +1022,10 @@ export class VUMeter {
     ctx.lineWidth = outerWidth
     ctx.beginPath()
     ctx.ellipse(centerX, centerY, outerRadiusX, outerRadiusY, 0, startAngle, hotAngle)
+    ctx.stroke()
+    ctx.strokeStyle = alphaColor(this.options.needleLeftColor, 0.16)
+    ctx.beginPath()
+    ctx.ellipse(centerX, centerY, outerRadiusX, outerRadiusY, 0, startAngle, quietAngle)
     ctx.stroke()
     ctx.strokeStyle = alphaColor(this.options.clipColor, 0.15)
     ctx.beginPath()
@@ -1104,13 +1137,15 @@ export class VUMeter {
     for (const { vu, label } of CLASSIC_VU_LABELS) {
       const angle = this.vuToNeedleAngle(vu, startAngle, endAngle)
       const isHot = vu >= 0
+      const isQuiet = vu <= -20
       const isMajor = isClassicVuMajorLabel(vu)
       const shouldShowLabel = shouldShowClassicVuLabel(vu)
       const inward = isMajor ? majorInward : minorInward
 
       ctx.strokeStyle = isHot
         ? alphaColor(this.options.clipColor, 1)
-        : alphaColor(this.options.scaleColor, isMajor ? 0.96 : 0.82)
+        : isQuiet ? alphaColor(this.options.needleLeftColor, isMajor ? 0.8 : 0.58)
+          : alphaColor(this.options.scaleColor, isMajor ? 0.96 : 0.82)
       ctx.lineWidth = isMajor
         ? Math.max(2.6, averageRadius * 0.016)
         : Math.max(1.5, averageRadius * 0.0095)
@@ -1125,7 +1160,8 @@ export class VUMeter {
         const labelPoint = this.needleEllipsePoint(centerX, centerY, radiusX, radiusY, angle, outerWidth / 2 + tickOutward + labelFontSize * 0.68)
         ctx.fillStyle = isHot
           ? alphaColor(this.options.clipColor, 1)
-          : alphaColor(this.options.labelColor, 1)
+          : isQuiet ? alphaColor(this.options.needleLeftColor, 0.92)
+            : alphaColor(this.options.labelColor, 1)
         ctx.font = `${isMajor ? 700 : 600} ${isMajor ? labelFontSize : labelFontSize * 0.92}px "JetBrains Mono", monospace`
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'

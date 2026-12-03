@@ -63,6 +63,16 @@ function MinimizeIcon(): JSX.Element {
   )
 }
 
+function FullScreenIcon({ active }: { active: boolean }): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      {active
+        ? <path d="M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+        : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />}
+    </svg>
+  )
+}
+
 function RepositionIcon(): JSX.Element {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -189,6 +199,7 @@ export default function Toolbar({ onOpenSettings, settingsOpen }: ToolbarProps):
   const startRollingClipDrag = useAudioStore((s) => s.startRollingClipDrag)
   const [appBuildInfo, setAppBuildInfo] = useState<AppBuildInfo | null>(null)
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false)
+  const [isFullScreen, setIsFullScreen] = useState(false)
   const [showReposition, setShowReposition] = useState(false)
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
   const profileButtonRef = useRef<HTMLButtonElement>(null)
@@ -225,6 +236,11 @@ export default function Toolbar({ onOpenSettings, settingsOpen }: ToolbarProps):
     void window.electronAPI.isAlwaysOnTop().then(setIsAlwaysOnTop)
     const unsubscribe = window.electronAPI.onAlwaysOnTopChanged(setIsAlwaysOnTop)
     return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    void window.electronAPI.isFullScreen().then(setIsFullScreen)
+    return window.electronAPI.onFullScreenChanged(setIsFullScreen)
   }, [])
 
   useEffect(() => {
@@ -573,6 +589,17 @@ export default function Toolbar({ onOpenSettings, settingsOpen }: ToolbarProps):
       <div className="toolbar__spacer" />
 
       <div className="toolbar__actions">
+        <button
+          type="button"
+          className={`toolbar__icon-button ${isFullScreen ? 'is-active' : ''}`.trim()}
+          onClick={() => { void window.electronAPI.toggleFullScreen() }}
+          disabled={docking.enabled}
+          title={docking.enabled ? 'Unavailable while reserving screen space' : isFullScreen ? 'Exit fullscreen (F11 or Esc)' : 'Fullscreen (F11)'}
+          aria-label={isFullScreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          aria-pressed={isFullScreen}
+        >
+          <FullScreenIcon active={isFullScreen} />
+        </button>
         <div
           className="toolbar__reposition-wrap"
           title={!supportsProgrammaticReposition ? WAYLAND_REPOSITION_UNAVAILABLE_MESSAGE : undefined}

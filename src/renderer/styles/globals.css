@@ -235,9 +235,16 @@ select {
   pointer-events: auto;
 }
 
+.prism-app:has(.scope-strip.is-dragging) .prism-toolbar-layer {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .prism-strip-region {
   flex: 1;
   min-height: 0;
+  padding-top: 38px;
+  box-sizing: border-box;
 }
 
 .prism-settings-region {
@@ -2145,7 +2152,11 @@ button.toolbar__version:hover {
 }
 
 .bottom-bar__section--trim {
-  min-width: 196px;
+  min-width: 240px;
+}
+
+.bottom-bar__section--trim .bottom-bar__trim-slider {
+  width: 176px;
 }
 
 .bottom-bar__section--trim .bottom-bar__inline {
