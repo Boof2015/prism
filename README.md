@@ -301,7 +301,17 @@ Prism also includes chroma-key-friendly themes for using scopes as overlays in O
 
 Prebuilt versions of Prism for Windows, macOS, and Linux are available on the [Releases](https://github.com/Boof2015/prism/releases) page.
 
-Installable packages include the desktop application and the components supported by that package, including DAW plugins and `prism-tui` where applicable.
+| System | Architecture in the filename | Downloads |
+| --- | --- | --- |
+| Intel Mac | `x64` | PKG installer or ZIP |
+| Apple Silicon Mac | `arm64` | PKG installer or ZIP |
+| Linux on Intel or AMD | `x64`, `x86_64`, or `amd64` | AppImage, DEB, RPM, or tar.gz |
+| Linux on 64-bit ARM | `arm64` or `aarch64` | AppImage, DEB, RPM, or tar.gz |
+| Windows on Intel or AMD | x64 | Setup installer or portable EXE |
+
+On macOS, the PKG installs the DAW plugins and exposes `prism-tui` on your PATH. The ZIP contains the same components inside Prism.app. Native output-device capture requires macOS 14.2 or later.
+
+On Linux, choose the AppImage for the desktop app alone. The DEB, RPM, and tar.gz also include the VST3 and CLAP plugins and `prism-tui`.
 
 On Windows, the NSIS installer adds `prism-tui` to the machine `PATH`. Open a new terminal after installation so it inherits the updated environment. The portable Windows package does not modify `PATH`.
 
@@ -326,6 +336,8 @@ npm install
 ```
 
 The `postinstall` script compiles the native C++ module for your platform.
+
+To package an AppImage on ARM64 Linux, install `squashfs-tools` for its native `mksquashfs` executable.
 
 Use `npm run rebuild:native` to rebuild it for the installed Electron version
 before running the desktop app. `npm run build:native` builds for your current

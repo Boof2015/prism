@@ -152,6 +152,7 @@
     ],
     "mac": {
       "target": ["pkg", "zip"],
+      "artifactName": "${productName}-${version}-${arch}-mac.${ext}",
       "icon": "resources/icon.icns",
       "category": "public.app-category.music",
       "extendInfo": {
@@ -163,6 +164,7 @@
       "entitlementsInherit": "resources/entitlements.mac.inherit.plist"
     },
     "pkg": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
       "installLocation": "/Applications",
       "scripts": "../resources/installer/macos-scripts"
     },
@@ -181,10 +183,12 @@
     },
     "linux": {
       "target": ["AppImage", "deb", "rpm", "tar.gz"],
+      "artifactName": "${name}-${version}-${arch}.${ext}",
       "icon": "resources/icon.png",
       "category": "Audio"
     },
     "deb": {
+      "artifactName": "${name}_${version}_${arch}.${ext}",
       "afterInstall": "resources/installer/linux/install-vst3-from-package.sh",
       "afterRemove": "resources/installer/linux/remove-vst3-from-system.sh",
       "depends": [
@@ -202,6 +206,7 @@
       ]
     },
     "rpm": {
+      "artifactName": "${name}-${version}.${arch}.${ext}",
       "afterInstall": "resources/installer/linux/install-vst3-from-package.sh",
       "afterRemove": "resources/installer/linux/remove-vst3-from-system.sh",
       "depends": [

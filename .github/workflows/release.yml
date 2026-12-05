@@ -23,14 +23,21 @@ jobs:
       matrix:
         include:
           - os: macos-latest
+            arch: arm64
             dist_cmd: dist:mac
-          # Keep the Linux plugin ABI baseline stable for older DAW runtimes.
+          - os: macos-15-intel
+            arch: x64
+            dist_cmd: dist:mac
+          # Both Linux architectures use the same plugin ABI baseline.
           - os: ubuntu-24.04
+            arch: x64
             dist_cmd: dist:linux:packages
-          # Pinned to windows-2022 because windows-latest now ships VS 2026
-          # (internal version 18), which the @electron/node-gyp version in our
-          # lockfile rejects as "unsupported". 2022 has VS 2022 only, no ambiguity.
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            dist_cmd: dist:linux:packages
+          # The locked Windows build tools require Visual Studio 2022.
           - os: windows-2022
+            arch: x64
             dist_cmd: dist:win
 
     steps:
@@ -42,13 +49,16 @@ jobs:
           node-version: 22.x
           cache: 'npm'
 
+      - name: Verify native Node architecture
+        run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
+
       - name: Cache Electron
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
-          key: ${{ runner.os }}-electron-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('package-lock.json') }}
 
       - name: Setup sccache
         if: runner.os != 'Linux'
@@ -104,7 +114,10 @@ jobs:
             xauth \
             libglu1-mesa-dev \
             mesa-common-dev \
-            rpm
+            rpm \
+            libarchive-tools \
+            squashfs-tools \
+            libfuse2t64
 
       - name: Build native DSP module
         run: npm run rebuild:native
@@ -257,7 +270,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .ci-cache/clap-validator/target
-          key: ${{ runner.os }}-clap-validator-b2f1d9b-rust-1.95.0
+          key: ${{ runner.os }}-${{ runner.arch }}-clap-validator-b2f1d9b-rust-1.95.0
 
       - name: Build pinned CLAP validator
         shell: bash
@@ -280,7 +293,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: clap-validation-${{ runner.os }}
+          name: clap-validation-${{ runner.os }}-${{ matrix.arch }}
           path: plugin/build/clap-validation/
           if-no-files-found: ignore
 
@@ -320,16 +333,21 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          rm -rf dist/linux-unpacked
+          unpacked=dist/linux-unpacked
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then unpacked=dist/linux-arm64-unpacked; fi
+          rm -rf "$unpacked"
           npm run ${{ matrix.dist_cmd }}
         env:
           PRISM_PLUGINS_PREBUILT: '1'
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      - name: Verify packaged downloads
+        run: node scripts/build/verify-release.mjs
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: prism-${{ runner.os }}${{ inputs.version_tag && format('-{0}', inputs.version_tag) || '' }}
+          name: prism-${{ runner.os }}-${{ matrix.arch }}${{ inputs.version_tag && format('-{0}', inputs.version_tag) || '' }}
           path: |
             dist/*.exe
             dist/*.pkg

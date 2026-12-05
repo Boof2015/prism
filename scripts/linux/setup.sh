@@ -19,7 +19,7 @@ if [[ "$mode" == system ]]; then
         libgtk-3-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
         libxinerama-dev libxrandr-dev libxrender-dev libwebkit2gtk-4.1-dev \
         xvfb xauth libglu1-mesa-dev mesa-common-dev libnss3 libxss1 \
-        libxtst6 libsecret-1-0 libnotify4 xdg-utils pulseaudio-utils rpm
+        libxtst6 libsecret-1-0 libnotify4 xdg-utils pulseaudio-utils rpm squashfs-tools
       ;;
     fedora)
       dnf install -y \
@@ -30,7 +30,7 @@ if [[ "$mode" == system ]]; then
         libXcursor-devel libXext-devel libXinerama-devel libXrandr-devel \
         libXrender-devel webkit2gtk4.1-devel xorg-x11-server-Xvfb xorg-x11-xauth \
         mesa-libGLU-devel mesa-libGL-devel nss libXScrnSaver libXtst \
-        libsecret libnotify xdg-utils pulseaudio-utils rpm-build
+        libsecret libnotify xdg-utils pulseaudio-utils rpm-build squashfs-tools
       ;;
     *) echo "Unsupported distribution: $ID. Install the dependencies in docs/linux-testing.md." >&2; exit 1 ;;
   esac

@@ -42,9 +42,9 @@ jobs:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
-          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('package-lock.json') }}
           restore-keys: |
-            ${{ runner.os }}-electron-
+            ${{ runner.os }}-${{ runner.arch }}-electron-
 
       - name: Install Linux native build tools
         run: |
@@ -102,8 +102,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep the Linux plugin ABI baseline stable for older DAW runtimes.
-        os: [ubuntu-24.04, macos-latest, windows-2022]
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+          # Both Linux architectures use the same plugin ABI baseline.
+          - os: ubuntu-24.04
+            arch: x64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+          # The locked Windows build tools require Visual Studio 2022.
+          - os: windows-2022
+            arch: x64
 
     steps:
       - uses: actions/checkout@v6
@@ -114,15 +125,18 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
+      - name: Verify native Node architecture
+        run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
+
       - name: Cache Electron
         uses: actions/cache@v5
         with:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
-          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('package-lock.json') }}
           restore-keys: |
-            ${{ runner.os }}-electron-
+            ${{ runner.os }}-${{ runner.arch }}-electron-
 
       - name: Setup sccache
         if: runner.os != 'Linux'
@@ -313,7 +327,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .ci-cache/clap-validator/target
-          key: ${{ runner.os }}-clap-validator-b2f1d9b-rust-1.95.0
+          key: ${{ runner.os }}-${{ runner.arch }}-clap-validator-b2f1d9b-rust-1.95.0
 
       - name: Build pinned CLAP validator
         shell: bash
@@ -336,7 +350,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: clap-validation-${{ runner.os }}
+          name: clap-validation-${{ runner.os }}-${{ matrix.arch }}
           path: plugin/build/clap-validation/
           if-no-files-found: ignore
 
