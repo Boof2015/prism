@@ -66,8 +66,8 @@
     "dist:mac": "npm run prepare:plugins && npm run stage:tui && npm run build && electron-builder --mac --publish never",
     "dist:win": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build/check-windows-dist-output.ps1 && npm run prepare:plugins && npm run stage:tui && npm run build && electron-builder --win --publish never",
     "dist:linux": "npm run dist:linux:appimage && npm run dist:linux:packages",
-    "dist:linux:appimage": "npm run build && electron-builder --config electron-builder.appimage.cjs --linux AppImage --publish never",
-    "dist:linux:packages": "npm run prepare:plugins && npm run stage:tui && npm run build && electron-builder --linux deb rpm tar.gz --publish never"
+    "dist:linux:appimage": "npm run build && sh scripts/build/package-linux.sh --config electron-builder.appimage.cjs --linux AppImage",
+    "dist:linux:packages": "npm run prepare:plugins && npm run stage:tui && npm run build && sh scripts/build/package-linux.sh --linux deb rpm tar.gz"
   },
   "repository": {
     "type": "git",
@@ -152,7 +152,7 @@
     ],
     "mac": {
       "target": ["pkg", "zip"],
-      "artifactName": "${productName}-${version}-${arch}-mac.${ext}",
+      "artifactName": "${name}-${version}-macos-${arch}.${ext}",
       "icon": "resources/icon.icns",
       "category": "public.app-category.music",
       "extendInfo": {
@@ -164,7 +164,6 @@
       "entitlementsInherit": "resources/entitlements.mac.inherit.plist"
     },
     "pkg": {
-      "artifactName": "${productName}-${version}-${arch}.${ext}",
       "installLocation": "/Applications",
       "scripts": "../resources/installer/macos-scripts"
     },
@@ -176,19 +175,22 @@
       "icon": "resources/icon.ico"
     },
     "nsis": {
+      "artifactName": "${name}-${version}-windows-${arch}-setup.${ext}",
       "oneClick": false,
       "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "include": "resources/installer/windows-vst3.nsh"
     },
+    "portable": {
+      "artifactName": "${name}-${version}-windows-${arch}-portable.${ext}"
+    },
     "linux": {
       "target": ["AppImage", "deb", "rpm", "tar.gz"],
-      "artifactName": "${name}-${version}-${arch}.${ext}",
+      "artifactName": "${name}-${version}-linux-${arch}.${ext}",
       "icon": "resources/icon.png",
       "category": "Audio"
     },
     "deb": {
-      "artifactName": "${name}_${version}_${arch}.${ext}",
       "afterInstall": "resources/installer/linux/install-vst3-from-package.sh",
       "afterRemove": "resources/installer/linux/remove-vst3-from-system.sh",
       "depends": [
@@ -206,7 +208,6 @@
       ]
     },
     "rpm": {
-      "artifactName": "${name}-${version}.${arch}.${ext}",
       "afterInstall": "resources/installer/linux/install-vst3-from-package.sh",
       "afterRemove": "resources/installer/linux/remove-vst3-from-system.sh",
       "depends": [

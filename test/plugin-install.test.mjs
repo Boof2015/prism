@@ -152,7 +152,8 @@ test('elevated invocation preserves spaces, apostrophes and shell metacharacters
 test('distribution scripts prepare plugins before packaging, while AppImage remains app-only', () => {
   const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
   for (const name of ['dist:mac', 'dist:win', 'dist:linux:packages']) {
-    assert.ok(scripts[name].indexOf('npm run prepare:plugins') < scripts[name].indexOf('electron-builder'))
+    const packager = name === 'dist:linux:packages' ? 'sh scripts/build/package-linux.sh' : 'electron-builder'
+    assert.ok(scripts[name].indexOf('npm run prepare:plugins') < scripts[name].indexOf(packager))
     assert.ok(scripts[name].includes('npm run prepare:plugins'))
   }
   assert.ok(scripts['dist:linux'].includes('dist:linux:packages'))

@@ -10,6 +10,8 @@ const { productName } = build
 const { platform, arch } = process
 const dist = resolve(process.argv[2] ?? 'dist')
 const isMac = platform === 'darwin'
+const os = { darwin: 'macos', linux: 'linux', win32: 'windows' }[platform]
+const basename = `${name}-${version}-${os}-${arch}`
 const linuxMachine = arch === 'arm64' ? 'aarch64' : 'x86_64'
 const debArch = arch === 'arm64' ? 'arm64' : 'amd64'
 assert.ok(['arm64', 'x64'].includes(arch), `Unsupported release architecture: ${arch}`)
@@ -74,45 +76,43 @@ function withExtraction(check) {
 
 if (isMac) {
   withExtraction(dir => {
-    const zip = artifact(`${productName}-${version}-${arch}-mac.zip`)
+    const zip = artifact(`${basename}.zip`)
     output('ditto', ['-x', '-k', zip, dir])
     checkApp(join(dir, `${productName}.app`))
   })
   withExtraction(dir => {
-    const pkg = artifact(`${productName}-${version}-${arch}.pkg`)
+    const pkg = artifact(`${basename}.pkg`)
     const expanded = join(dir, 'expanded')
     output('pkgutil', ['--expand-full', pkg, expanded])
     checkApp(join(expanded, `${build.appId}.pkg`, 'Payload', `${productName}.app`))
   })
 } else if (platform === 'linux') {
   withExtraction(dir => {
-    const appImageArch = arch === 'arm64' ? 'arm64' : 'x86_64'
-    const image = artifact(`${name}-${version}-${appImageArch}.AppImage`)
+    const image = artifact(`${basename}.AppImage`)
     checkBinary(image)
     execFileSync(image, ['--appimage-extract'], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] })
     checkApp(join(dir, 'squashfs-root'), true)
   })
   withExtraction(dir => {
-    const basename = `${name}-${version}-${arch}`
     output('tar', ['-xzf', artifact(`${basename}.tar.gz`), '-C', dir])
     checkApp(join(dir, basename))
   })
   withExtraction(dir => {
-    const deb = artifact(`${name}_${version}_${debArch}.deb`)
+    const deb = artifact(`${basename}.deb`)
     assert.equal(output('dpkg-deb', ['-f', deb, 'Architecture']), debArch)
     output('dpkg-deb', ['-x', deb, dir])
     checkApp(join(dir, 'opt', productName))
   })
   withExtraction(dir => {
-    const rpm = artifact(`${name}-${version}.${linuxMachine}.rpm`)
+    const rpm = artifact(`${basename}.rpm`)
     assert.equal(output('rpm', ['-qp', '--queryformat', '%{ARCH}', rpm]), linuxMachine)
     output('bsdtar', ['-xf', rpm, '-C', dir])
     checkApp(join(dir, 'opt', productName))
   })
 } else if (platform === 'win32') {
   // The release workflow also installs and exercises the NSIS package.
-  artifact(`${productName} Setup ${version}.exe`)
-  artifact(`${productName} ${version}.exe`)
+  artifact(`${basename}-setup.exe`)
+  artifact(`${basename}-portable.exe`)
 } else {
   throw new Error(`Unsupported release platform: ${platform}`)
 }
