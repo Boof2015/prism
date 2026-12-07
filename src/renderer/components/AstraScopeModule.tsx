@@ -1,6 +1,6 @@
 import { getLocalAvailabilityDetail } from '../utils/localNowPlaying'
 import { useEffect, useMemo, useState, type CSSProperties, type JSX } from 'react'
-import { supportsNowPlayingCommand, type NowPlayingProviderId } from '../../types/nowPlaying'
+import { supportsNowPlayingCommand, type NowPlayingControlCommand, type NowPlayingProviderId } from '../../types/nowPlaying'
 import type { ScopeSettings } from '../../types/settings'
 import type { ResolvedNowPlayingTheme } from '../../types/theme'
 import { useNowPlayingStore } from '../stores/nowPlayingStore'
@@ -10,6 +10,21 @@ import { useUiStore } from '../stores/uiStore'
 interface AstraScopeModuleProps {
   theme: ResolvedNowPlayingTheme
   settings: ScopeSettings['nowPlaying']
+}
+
+const transportIconPaths: Record<NowPlayingControlCommand, string> = {
+  previous: 'M1 3h2v10H1z M9 3v10L3 8z M15 3v10L9 8z',
+  play: 'M4 2.5 14 8 4 13.5z',
+  pause: 'M3.5 2.5h3v11h-3z M9.5 2.5h3v11h-3z',
+  next: 'M1 3l6 5-6 5z M7 3l6 5-6 5z M13 3h2v10h-2z',
+}
+
+function TransportIcon({ command }: { command: NowPlayingControlCommand }): JSX.Element {
+  return (
+    <svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d={transportIconPaths[command]} />
+    </svg>
+  )
 }
 
 function getErrorMessage(error: unknown, fallback: string): string {
@@ -331,8 +346,7 @@ export default function AstraScopeModule({
 
   const showControls = settings.showControls && Boolean(providerState?.supportsTransportControls)
   const toggleCommand = snapshot?.playbackState === 'playing' ? 'pause' : 'play'
-  const toggleLabel = snapshot?.playbackState === 'playing' ? 'Pause' : 'Play'
-  const toggleIcon = snapshot?.playbackState === 'playing' ? '\u23F8' : '\u25B6'
+  const toggleLabel = toggleCommand === 'pause' ? 'Pause' : 'Play'
   const shouldShowMeta = settings.showTitle || (settings.showArtist && Boolean(detailMessage))
   const shouldShowTransport = settings.showProgress || settings.showTime
   const shouldShowBody = shouldShowMeta
@@ -414,9 +428,7 @@ export default function AstraScopeModule({
                   aria-label="Previous track"
                   title="Previous track"
                 >
-                  <span className="astra-scope__control-icon" aria-hidden="true">
-                    &#9198;
-                  </span>
+                  <TransportIcon command="previous" />
                 </button>
                 <button
                   type="button"
@@ -428,9 +440,7 @@ export default function AstraScopeModule({
                   aria-label={toggleLabel}
                   title={toggleLabel}
                 >
-                  <span className="astra-scope__control-icon" aria-hidden="true">
-                    {toggleIcon}
-                  </span>
+                  <TransportIcon command={toggleCommand} />
                 </button>
                 <button
                   type="button"
@@ -442,9 +452,7 @@ export default function AstraScopeModule({
                   aria-label="Next track"
                   title="Next track"
                 >
-                  <span className="astra-scope__control-icon" aria-hidden="true">
-                    &#9197;
-                  </span>
+                  <TransportIcon command="next" />
                 </button>
               </div>
             )}

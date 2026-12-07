@@ -28,6 +28,13 @@ function findButton(node: ReactNode): { disabled?: boolean; onClick: () => void 
   return null
 }
 
+function getTransportIcon(html: string, label: string): string {
+  const button = html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>(.*?)</button>`))
+  assert.ok(button, `Expected a button labeled ${label}`)
+  assert.match(button[1], /^<svg\b[^>]*aria-hidden="true"[^>]*>.*<\/svg>$/)
+  return button[1]
+}
+
 test('TIDAL Retry is enabled when unavailable and calls TIDAL, never Spotify', async () => {
   const calls: string[] = []
   const errors: string[] = []
@@ -151,6 +158,12 @@ test('Other players shows metadata and individually disables unsupported control
     assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="Next track"/)
     assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="Previous track"/)
     assert.doesNotMatch(html, /<button[^>]*disabled=""[^>]*aria-label="Play"/)
+    const previousIcon = getTransportIcon(html, 'Previous track')
+    const nextIcon = getTransportIcon(html, 'Next track')
+    assert.notEqual(previousIcon, nextIcon)
+    const playIcon = getTransportIcon(html, 'Play')
+    generic.snapshot!.playbackState = 'playing'
+    assert.notEqual(getTransportIcon(render(), 'Pause'), playIcon)
     Object.assign(globalThis, { window: { electronAPI: { platform: 'darwin' } } })
     generic.supportsTransportControls = false
     generic.supportedControls = []

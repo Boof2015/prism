@@ -1336,13 +1336,6 @@ button.toolbar__version:focus-visible {
   color: var(--astra-accent);
 }
 
-.astra-scope__control-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-}
-
 .astra-scope__control:hover:not(:disabled),
 .astra-scope__control:focus-visible {
   background: var(--astra-button-bg-hover);
