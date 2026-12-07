@@ -149,7 +149,7 @@ test('elevated invocation preserves spaces, apostrophes and shell metacharacters
   assert.deepEqual(JSON.parse(invoked.stdout), { BuildDir: source, Configuration: 'Release', Formats: 'VST3,CLAP', Elevated: true })
 })
 
-test('distribution scripts prepare plugins before packaging, while AppImage remains app-only', () => {
+test('distribution scripts prepare plugins for installers and stage the TUI for the AppImage', () => {
   const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
   for (const name of ['dist:mac', 'dist:win', 'dist:linux:packages']) {
     const packager = name === 'dist:linux:packages' ? 'sh scripts/build/package-linux.sh' : 'electron-builder'
@@ -157,5 +157,7 @@ test('distribution scripts prepare plugins before packaging, while AppImage rema
     assert.ok(scripts[name].includes('npm run prepare:plugins'))
   }
   assert.ok(scripts['dist:linux'].includes('dist:linux:packages'))
-  assert.ok(!scripts['dist:linux:appimage'].includes('prepare:plugins'))
+  const appImage = scripts['dist:linux:appimage']
+  assert.ok(!appImage.includes('prepare:plugins'))
+  assert.ok(appImage.includes('npm run stage:tui') && appImage.indexOf('stage:tui') < appImage.indexOf('package-linux.sh'))
 })

@@ -83,6 +83,10 @@ npm run test:linux -- --dry-run
   Linux source copy's `dist/`; they are not installed or published.
 - `--dry-run`: list selected files without creating or transferring a run.
 
+To verify a single AppImage on matching Linux hardware, pass its path to
+`node scripts/build/verify-release.mjs`. The check
+exercises the native TUI headlessly and opens the GUI and a profile under Xvfb.
+
 Logs are saved locally in `artifacts/linux-tests/<run-id>/`, which Git ignores:
 
 - `source-manifest.json`: revision, dirty state, selected files, executable modes, and

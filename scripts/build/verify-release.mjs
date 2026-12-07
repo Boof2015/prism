@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { pluginProducts, releasePluginFormats } from './stage-plugins.mjs'
 
 const { name, version, build } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url)))
@@ -37,8 +38,8 @@ function checkBinary(path) {
   }
 }
 
-function checkApp(app, appOnly = false) {
-  const electron = isMac ? join(app, 'Contents/MacOS', productName) : join(app, name)
+function checkApp(app, { appImage = false } = {}) {
+  const electron = isMac ? join(app, 'Contents/MacOS', productName) : join(app, appImage ? 'prism-gui' : name)
   const resources = join(app, isMac ? 'Contents/Resources' : 'resources')
   const addon = join(resources, 'native/visualizer_dsp.node')
   checkBinary(electron)
@@ -46,13 +47,13 @@ function checkApp(app, appOnly = false) {
   const probe = "require('node:assert/strict').equal(typeof require(process.argv[1]).spectrum.process, 'function')"
   output(electron, ['-e', probe, addon], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30_000 })
 
-  if (appOnly) {
-    for (const dir of ['plugins', 'tui']) assert.ok(!existsSync(join(resources, dir)), `Unexpected AppImage resource: ${dir}`)
-    return
-  }
   const tui = join(resources, 'tui/prism-tui')
   checkBinary(tui)
   assert.equal(output(tui, ['--version'], { timeout: 30_000 }), `prism-tui ${version}`)
+  if (appImage) {
+    assert.ok(!existsSync(join(resources, 'plugins')), 'Unexpected DAW plugins in the AppImage')
+    return
+  }
   for (const format of releasePluginFormats(platform)) {
     const extension = { VST3: 'vst3', AU: 'component', CLAP: 'clap' }[format]
     for (const [, product] of pluginProducts) {
@@ -62,6 +63,27 @@ function checkApp(app, appOnly = false) {
       else checkBinary(bundle)
     }
   }
+}
+
+function checkAppImageLaunch(app, image, dir) {
+  const appRun = join(app, 'AppRun')
+  // Reproduce the mounted runtime environment when testing without FUSE.
+  const env = { ...process.env, APPDIR: app, APPIMAGE: image }
+  const guiSmoke = fileURLToPath(new URL('../test-linux-appimage-gui.sh', import.meta.url))
+  execFileSync('xvfb-run', ['-a', 'sh', guiSmoke, appRun, dir], {
+    env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 90_000,
+  })
+
+  // Only the throwaway extraction is modified. A successful launch now proves
+  // that the terminal frontend can run without starting Electron.
+  renameSync(join(app, 'prism-gui'), join(app, 'prism-gui.disabled'))
+  const headless = { env: { ...env, DISPLAY: '', WAYLAND_DISPLAY: '' }, timeout: 30_000 }
+  assert.equal(output(appRun, ['--tui', '--version'], headless), `prism-tui ${version}`)
+  assert.match(output(appRun, ['--tui', '--help'], headless), /^Usage: prism-tui/)
+  const invalid = spawnSync(appRun, ['--tui', '--profile', 'Studio Mix', '--invalid'], { ...headless, encoding: 'utf8' })
+  if (invalid.error) throw invalid.error
+  assert.equal(invalid.status, 2, invalid.stderr)
+  assert.match(invalid.stderr, /^prism-tui: Unknown argument: --invalid\n/)
 }
 
 // Check the downloaded payload of each format. Extract one at a time to bound runner disk use.
@@ -74,7 +96,19 @@ function withExtraction(check) {
   }
 }
 
-if (isMac) {
+function verifyAppImage(image) {
+  checkBinary(image)
+  withExtraction(dir => {
+    execFileSync(image, ['--appimage-extract'], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] })
+    const app = join(dir, 'squashfs-root')
+    checkApp(app, { appImage: true })
+    checkAppImageLaunch(app, image, dir)
+  })
+}
+
+if (platform === 'linux' && dist.endsWith('.AppImage')) {
+  verifyAppImage(dist)
+} else if (isMac) {
   withExtraction(dir => {
     const zip = artifact(`${basename}.zip`)
     output('ditto', ['-x', '-k', zip, dir])
@@ -87,12 +121,7 @@ if (isMac) {
     checkApp(join(expanded, `${build.appId}.pkg`, 'Payload', `${productName}.app`))
   })
 } else if (platform === 'linux') {
-  withExtraction(dir => {
-    const image = artifact(`${basename}.AppImage`)
-    checkBinary(image)
-    execFileSync(image, ['--appimage-extract'], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] })
-    checkApp(join(dir, 'squashfs-root'), true)
-  })
+  verifyAppImage(artifact(`${basename}.AppImage`))
   withExtraction(dir => {
     output('tar', ['-xzf', artifact(`${basename}.tar.gz`), '-C', dir])
     checkApp(join(dir, basename))

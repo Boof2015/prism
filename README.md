@@ -253,7 +253,7 @@ CLAP requires a DAW that supports CLAP; see [plugin build and validation notes](
 The plugins ship alongside Prism. The Windows installer offers separate VST3 and
 CLAP checkboxes, both enabled by default. The macOS package installs VST3, AU, and
 CLAP; Linux deb/rpm packages install VST3 and CLAP. Archives support manual plugin
-installation; the Linux AppImage remains app-only. See [installation instructions](plugin/README.md).
+installation. The Linux AppImage omits DAW plugins. See [installation instructions](plugin/README.md).
 
 ## Terminal UI
 
@@ -271,6 +271,15 @@ prism-tui --output <id>
 prism-tui --profile <name>
 prism-tui --theme <name>
 prism-tui --help
+```
+
+From a Linux AppImage, pass `--tui` first and follow it with any of the same options.
+Use your downloaded filename in place of `Prism.AppImage`.
+
+```bash
+./Prism.AppImage --tui
+./Prism.AppImage --tui --list-outputs
+./Prism.AppImage --tui --profile "Studio Mix"
 ```
 
 Profiles and `.iro` themes can be used from the TUI as well, and output devices can be changed without leaving it.
@@ -311,7 +320,7 @@ Prebuilt versions of Prism for Windows, macOS, and Linux are available on the [R
 
 On macOS, the PKG installs the DAW plugins and exposes `prism-tui` on your PATH. The ZIP contains the same components inside Prism.app. Native output-device capture requires macOS 14.2 or later.
 
-On Linux, choose the AppImage for the desktop app alone. The DEB, RPM, and tar.gz also include the VST3 and CLAP plugins and `prism-tui`.
+On Linux, the AppImage bundles the desktop app and TUI in one file. Launch it normally for the desktop app or run it with `--tui` for the native terminal interface. Updating the AppImage updates both. Choose the DEB, RPM, or tar.gz if you also want the VST3 and CLAP plugins.
 
 On Windows, the NSIS installer adds `prism-tui` to the machine `PATH`. Open a new terminal after installation so it inherits the updated environment. The portable Windows package does not modify `PATH`.
 
@@ -369,7 +378,7 @@ npm run test:lufsmeter-ebu -- /path/to/extracted-ebu-loudness-test-set
 
 The TUI build downloads the pinned FTXUI source through CMake. Linux also requires the PulseAudio development package.
 
-`npm run build:plugins` compiles the DAW plugins locally. `npm run install:plugins` copies the built files, requesting Windows UAC only for the protected copy; macOS/Linux default to user plugin folders. `npm run dist` builds and stages the complete plugin set before packaging on the current OS (the Linux AppImage remains app-only). See [`plugin/README.md`](plugin/README.md) for prerequisites and options.
+`npm run build:plugins` compiles the DAW plugins locally. `npm run install:plugins` copies the built files, requesting Windows UAC only for the protected copy; macOS/Linux default to user plugin folders. `npm run dist` builds the distribution for the current OS, including the complete plugin set for installers. `npm run dist:linux:appimage` packages the desktop app and TUI without building plugins. See [`plugin/README.md`](plugin/README.md) for prerequisites and options.
 
 ## Now Playing
 

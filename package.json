@@ -66,7 +66,7 @@
     "dist:mac": "npm run prepare:plugins && npm run stage:tui && npm run build && electron-builder --mac --publish never",
     "dist:win": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build/check-windows-dist-output.ps1 && npm run prepare:plugins && npm run stage:tui && npm run build && electron-builder --win --publish never",
     "dist:linux": "npm run dist:linux:appimage && npm run dist:linux:packages",
-    "dist:linux:appimage": "npm run build && sh scripts/build/package-linux.sh --config electron-builder.appimage.cjs --linux AppImage",
+    "dist:linux:appimage": "npm run stage:tui && npm run build && sh scripts/build/package-linux.sh --config electron-builder.appimage.cjs --linux AppImage",
     "dist:linux:packages": "npm run prepare:plugins && npm run stage:tui && npm run build && sh scripts/build/package-linux.sh --linux deb rpm tar.gz"
   },
   "repository": {

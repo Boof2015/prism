@@ -152,16 +152,11 @@ jobs:
       - name: Build and test Prism TUI
         run: npm run test:tui
 
-      # The AppImage-specific electron-builder config excludes both the native
-      # terminal frontend and DAW plugins regardless of local staging state.
       - name: Build Linux AppImage
         if: runner.os == 'Linux'
         run: npm run dist:linux:appimage
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-
-      # --- JUCE plugins. These are staged into installer resources after the
-      # app-only AppImage has already been built on Linux. ---
 
       - name: Build plugin webview bundle
         run: npm run plugin-ui:build
