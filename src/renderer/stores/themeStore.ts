@@ -76,6 +76,10 @@ function applyThemeSnapshot(
   })
 }
 
+export function applyExternalThemeSnapshot(snapshot: ThemeLibrarySnapshot): void {
+  applyThemeSnapshot(useThemeStore.setState, snapshot)
+}
+
 const fallbackTheme = resolveTheme(createDefaultTheme())
 applyThemeToDOM(fallbackTheme)
 

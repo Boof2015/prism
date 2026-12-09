@@ -206,6 +206,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   revealProfilesFolder: () => ipcRenderer.invoke('profiles:reveal-folder') as Promise<void>,
   migrateLegacyProfiles: (payload: LegacyProfileMigrationPayload) => ipcRenderer.invoke('profiles:migrate-legacy', payload) as Promise<LegacyProfileMigrationResult>,
   getThemeSnapshot: () => ipcRenderer.invoke('themes:get-snapshot') as Promise<ThemeLibrarySnapshot>,
+  onExternalThemeActivated: (callback: (snapshot: ThemeLibrarySnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: ThemeLibrarySnapshot) => callback(snapshot)
+    ipcRenderer.on('themes:external-activated', handler)
+    return () => ipcRenderer.removeListener('themes:external-activated', handler)
+  },
   loadTheme: (id: string) => ipcRenderer.invoke('themes:load', id) as Promise<ThemeLibrarySnapshot>,
   renameTheme: (id: string, name: string) => ipcRenderer.invoke('themes:rename', id, name) as Promise<ThemeLibrarySnapshot>,
   deleteTheme: (id: string) => ipcRenderer.invoke('themes:delete', id) as Promise<ThemeLibrarySnapshot>,

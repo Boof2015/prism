@@ -227,11 +227,19 @@
       DetailPrint "Step 3 of 4: Prism CLAP plugins skipped (opted out)."
     ${EndIf}
 
+    WriteRegStr SHCTX "Software\Classes\prism" "" "URL:Prism theme import"
+    WriteRegStr SHCTX "Software\Classes\prism" "URL Protocol" ""
+    WriteRegStr SHCTX "Software\Classes\prism\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+
     DetailPrint "Step 4 of 4: Finishing Prism installation..."
   !macroend
 !endif
 
 !macro customUnInstall
+  ReadRegStr $0 SHCTX "Software\Classes\prism\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+    DeleteRegKey SHCTX "Software\Classes\prism"
+  ${EndIf}
   ; Remove only Prism's exact machine-PATH entry. A failure is non-fatal so an
   ; otherwise valid uninstall is never blocked.
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("PRISM_TUI_INSTALL_DIR", "$INSTDIR\resources\tui").r0'

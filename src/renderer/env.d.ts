@@ -120,6 +120,7 @@ declare global {
       promptUnsavedProfileChanges: (profileName: string | null) => Promise<'save' | 'discard' | 'cancel'>
       revealProfilesFolder: () => Promise<void>
       migrateLegacyProfiles: (payload: LegacyProfileMigrationPayload) => Promise<LegacyProfileMigrationResult>
+      onExternalThemeActivated: (callback: (snapshot: ThemeLibrarySnapshot) => void) => () => void
       getThemeSnapshot: () => Promise<ThemeLibrarySnapshot>
       loadTheme: (id: string) => Promise<ThemeLibrarySnapshot>
       renameTheme: (id: string, name: string) => Promise<ThemeLibrarySnapshot>

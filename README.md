@@ -296,7 +296,7 @@ Profiles are stored as `.prsm` files and can be shared with other Prism users.
 
 ## Themes
 
-Prism's interface is themeable through editable `.iro` files.
+Prism's interface is themeable through editable `.iro` files. You can also make themes using the [Prism theme editor](https://astramusic.dev/prism/editor).
 
 Themes control the colors used throughout the application and its scopes. You can edit your own, drop them into the `Prism Themes` folder, or download themes made by the community.
 

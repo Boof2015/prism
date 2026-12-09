@@ -2,6 +2,7 @@ import DesktopReferenceProvider from './components/DesktopReferenceProvider'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
+import { applyExternalThemeSnapshot } from './stores/themeStore'
 import ScopePopoutWindow from './popouts/ScopePopoutWindow'
 import DialogApp from './components/DialogApp'
 import NowPlayingConfigWindow from './components/NowPlayingConfigWindow'
@@ -40,6 +41,10 @@ if (windowMode === 'dialog') {
     : <div>Invalid scope popout</div>
 } else {
   root = <DesktopReferenceProvider><App /></DesktopReferenceProvider>
+}
+
+if (windowMode !== 'dialog' && windowRole !== 'scope-popout') {
+  window.electronAPI.onExternalThemeActivated(applyExternalThemeSnapshot)
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

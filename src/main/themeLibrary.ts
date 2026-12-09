@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
   DEFAULT_THEME_NAME,
@@ -25,6 +25,8 @@ import {
   resolveLegacyThemeToPresetId,
   serializeThemeFile,
 } from '../shared/themeState'
+
+import { validImportStem } from './themeLink'
 
 const THEME_EXTENSION = '.iro'
 const TEMPLATE_THEME_FILE_NAME = '_TEMPLATE.iro'
@@ -83,6 +85,51 @@ export class FileBackedThemeLibrary {
     localState.activeThemeId = targetKey
     await this.writeLocalState(localState)
     return this.getSnapshot()
+  }
+
+  async suggestImportName(stem: string): Promise<string> {
+    if (!validImportStem(stem)) throw new Error('Choose a valid theme filename.')
+    const fold = (name: string) => name.normalize('NFC').toLowerCase()
+    const taken = new Set((await readdir(this.themesDir)).map(fold))
+    for (const theme of createBundledThemes()) taken.add(fold(theme.name + THEME_EXTENSION))
+    const numbered = /^(.*) \(([2-9]|[1-9][0-9]{1,5})\)$/.exec(stem)
+    const original = numbered?.[1] ?? stem
+    let candidate = stem
+    for (let n = numbered ? Number(numbered[2]) + 1 : 2; taken.has(fold(candidate + THEME_EXTENSION)); n++) {
+      const suffix = ` (${n})`
+      const base = original.slice(0, 80 - suffix.length).replace(/[\uD800-\uDBFF]$/u, '').trimEnd()
+      candidate = base + suffix
+    }
+    return candidate
+  }
+
+  /** A link can only create the exact new filename approved in the dialog. */
+  async importNewTheme(theme: PrismTheme, stem: string): Promise<ThemeLibrarySnapshot | null> {
+    if (await this.suggestImportName(stem) !== stem) return null
+    const target = join(this.themesDir, stem + THEME_EXTENSION)
+    const content = serializeThemeFile(theme)
+    let handle
+    try {
+      handle = await open(target, 'wx', 0o600)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null
+      throw error
+    }
+    try {
+      try {
+        await handle.writeFile(content, 'utf8')
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      await unlink(target)
+      throw error
+    }
+    try {
+      return await this.loadTheme(stem)
+    } catch {
+      throw new Error(`Saved ${stem}.iro. Choose it in Appearance to apply it.`)
+    }
   }
 
   async renameTheme(id: string, name: string): Promise<ThemeLibrarySnapshot> {

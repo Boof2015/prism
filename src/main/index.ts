@@ -58,6 +58,8 @@ import { GenericMediaProvider } from './services/genericMediaProvider'
 import { MacSpotifyProvider } from './services/macSpotifyProvider'
 import { SecretVault } from './services/secretVault'
 import { checkForUpdates, resolveSafeReleaseUrl } from './services/updates'
+import { MAX_THEME_LINK_LENGTH } from '../shared/themeLink'
+import { reviewThemeLink } from './reviewThemeLink'
 import { FileBackedThemeLibrary } from './themeLibrary'
 import { normalizeWindowBackgroundState } from '../shared/windowState'
 import { FileBackedWindowStateStore } from './windowStateStore'
@@ -134,6 +136,9 @@ let nowPlayingConfigBoundsTimer: ReturnType<typeof setTimeout> | null = null
 const windowSettingsHeights = new Map<number, number>()
 const windowSettingsBottomAnchors = new Map<number, number>()
 const pendingProfileOpenPaths: string[] = []
+let pendingThemeLink: string | null = null
+let reviewingThemeLink = false
+let desktopInitialized = false
 
 let profileLibrary: FileBackedProfileLibrary | null = null
 let themeLibrary: FileBackedThemeLibrary | null = null
@@ -1042,6 +1047,44 @@ function extractProfilePathsFromArgv(argv: string[]): string[] {
   return argv
     .filter((value) => extname(value).toLowerCase() === '.prsm')
     .map((value) => resolve(value))
+}
+
+function receiveThemeLink(uri: string): void {
+  if (pendingThemeLink !== null || reviewingThemeLink || isAppQuitting) return
+  pendingThemeLink = uri.length <= MAX_THEME_LINK_LENGTH ? uri : ''
+  if (desktopInitialized) {
+    focusMainWindow()
+    void processPendingThemeLink()
+  }
+}
+
+function receiveLaunchArguments(argv: string[]): void {
+  const uri = argv.find(arg => /^prism:/i.test(arg))
+  if (uri !== undefined) receiveThemeLink(uri)
+  else queueProfileOpenPaths(extractProfilePathsFromArgv(argv))
+}
+
+async function processPendingThemeLink(): Promise<void> {
+  if (!mainRendererReady || reviewingThemeLink || pendingThemeLink === null) return
+  const uri = pendingThemeLink
+  pendingThemeLink = null
+  reviewingThemeLink = true
+  try {
+    const snapshot = await reviewThemeLink(uri, getThemeLibrary(), showCustomDialog)
+    if (snapshot) {
+      applyNativeThemeSnapshot(snapshot)
+      for (const win of [mainWindow, nowPlayingConfigWindow]) {
+        if (win && !win.isDestroyed()) win.webContents.send('themes:external-activated', snapshot)
+      }
+    }
+  } catch (error) {
+    if (!isAppQuitting) await showCustomDialog({
+      type: 'confirm', title: 'Theme import', buttons: ['Close'],
+      message: error instanceof Error && !('code' in error) ? error.message : 'Prism could not save the theme. Check the Themes folder and try again.',
+    })
+  } finally {
+    reviewingThemeLink = false
+  }
 }
 
 function focusMainWindow(): void {
@@ -2845,6 +2888,7 @@ function setupIPC(): void {
     mainRendererReady = true
     windowDocking?.ready()
     void processPendingProfileOpenPaths()
+    void processPendingThemeLink()
   })
 
   ipcMain.on('scope-popout:sync', (event, state: ScopePopoutSyncStateMap) => {
@@ -2935,7 +2979,11 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) {
   app.quit()
 } else {
-  queueProfileOpenPaths(extractProfilePathsFromArgv(process.argv))
+  app.on('open-url', (event, uri) => {
+    event.preventDefault()
+    receiveThemeLink(uri)
+  })
+  receiveLaunchArguments(process.argv)
 
   app.whenReady().then(async () => {
     setupPermissions()
@@ -2992,9 +3040,10 @@ if (!hasSingleInstanceLock) {
     appHiddenToTray = isTrayAvailable() && resolveStartHiddenAtLogin({
       isLoginLaunch: loginItemService.wasOpenedAtLogin(process.argv),
       loginLaunchMode: desktopIntegrationPreferences.loginLaunchMode,
-      hasPendingFileOpen: pendingProfileOpenPaths.length > 0,
+      hasPendingFileOpen: pendingProfileOpenPaths.length > 0 || pendingThemeLink !== null,
     })
     createMainWindow()
+    desktopInitialized = true
     void processPendingProfileOpenPaths()
   })
 
@@ -3007,8 +3056,8 @@ if (!hasSingleInstanceLock) {
   })
 
   app.on('second-instance', (_event, argv) => {
-    queueProfileOpenPaths(extractProfilePathsFromArgv(argv))
-    if (app.isReady()) {
+    receiveLaunchArguments(argv)
+    if (desktopInitialized) {
       focusMainWindow()
       void processPendingProfileOpenPaths()
     }

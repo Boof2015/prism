@@ -10,6 +10,7 @@ export interface DialogOptions {
   cancelId?: number
   defaultValue?: string
   placeholder?: string
+  themeSwatches?: string[]
 }
 
 export interface DialogResult {

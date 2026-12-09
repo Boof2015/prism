@@ -107,6 +107,7 @@
     "directories": {
       "output": "dist"
     },
+    "protocols": [{ "name": "Prism theme import", "schemes": ["prism"], "role": "Viewer" }],
     "fileAssociations": [
       {
         "ext": "prsm",
