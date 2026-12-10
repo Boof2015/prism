@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type JSX } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type DragEvent, type ReactNode, type JSX } from 'react'
 import {
   EMPTY_REFERENCE_IMPORT, clampReferenceTrim, isReferenceImporting, normalizeReferenceAsset, referenceMatchTrim,
   type SpectrumReferenceImportState, type SpectrumReferenceLevel, type SpectrumReferenceSettings, type SpectrumReferenceTransport,
 } from '../../types/spectrumReference'
+import { SegmentedField, SettingsAction, SettingsTile, ValueStrip, formatSignedDb } from './settingsControls'
 
 interface ReferenceController {
   reference: SpectrumReferenceSettings | null
@@ -106,64 +107,47 @@ function TrimNumber({ value, disabled, onChange }: { value: number; disabled: bo
     onChange(Number.isFinite(next) ? next : value)
     setDraft(clampReferenceTrim(Number.isFinite(next) ? next : value).toFixed(1))
   }
-  return <span className="reference-settings__trim-value settings-control__value">
+  return <span className="settings-strip__value is-editable">
     <input type="number" aria-label="Reference trim in dB" min={-24} max={24} step={0.1} disabled={disabled}
       value={draft} onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={commit}
       onKeyDown={event => { if (event.key === 'Enter') { commit(); event.currentTarget.blur() } if (event.key === 'Escape') { event.preventDefault(); setDraft(value.toFixed(1)) } }} />
-    <span aria-hidden="true">dB</span>
+    <i aria-hidden="true">dB</i>
   </span>
 }
 
+const formatTrim = formatSignedDb(1)
+
 export function SpectrumReferenceControls(): JSX.Element {
   const controller = useSpectrumReference()
-  const trimId = useId()
-  if (!controller) return <div className="reference-settings">Reference tracks are unavailable in this view.</div>
+  if (!controller) {
+    return <SettingsTile title="Reference track">
+      <p className="settings-tile__note">Reference tracks are unavailable in this view.</p>
+    </SettingsTile>
+  }
   const { reference, busy, matchTrim, update } = controller
-  return <div className="reference-settings">
-    <div className="settings-control settings-control--full">
-      <span className="settings-control__label">Track</span>
+  return <>
+    <SettingsTile title="Reference track">
       <div className="reference-settings__file">
         <span className={`reference-settings__filename ${reference ? '' : 'is-empty'}`} title={reference?.asset.name}>
           {reference?.asset.name ?? 'Drop audio onto the spectrum'}
         </span>
-        <button type="button" className="settings-chip" onClick={controller.choose}>{reference ? 'Replace' : 'Load track'}</button>
-        {reference && <button type="button" className="reference-settings__icon-button" aria-label="Remove reference" title="Remove reference" onClick={controller.remove}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
-        </button>}
+        <SettingsAction onClick={controller.choose}>{reference ? 'Replace' : 'Load track'}</SettingsAction>
+        {reference && <SettingsAction quiet title="Remove reference" onClick={controller.remove}>Remove</SettingsAction>}
       </div>
-    </div>
-    <ReferenceImportStatus inline />
-    {reference && <div className="reference-settings__comparison">
-      <div className="settings-control">
-        <span className="settings-control__label">View</span>
-        <div className="settings-chip-row" role="group" aria-label="Reference view">
-          {(['overlay', 'difference'] as const).map(view => <button type="button" key={view}
-            className={`settings-chip ${reference.view === view ? 'is-active' : ''}`} aria-pressed={reference.view === view}
-            disabled={busy} onClick={() => update({ view })}>{view === 'overlay' ? 'Overlay' : 'Difference'}</button>)}
-        </div>
-      </div>
-      <div className="settings-control">
-        <div className="settings-control__label reference-settings__trim-label">
-          <label htmlFor={trimId}>Trim</label>
-          <div className="reference-settings__trim-readout">
-            <TrimNumber value={reference.trimDb} disabled={busy} onChange={trimDb => update({ trimDb })} />
-            <button type="button" className="reference-settings__icon-button reference-settings__reset" disabled={busy || reference.trimDb === 0}
-              aria-label="Reset reference trim" title="Reset trim to 0 dB" onClick={() => update({ trimDb: 0 })}>
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v4h4M3.2 6.8A5 5 0 1 1 3.6 11" /></svg>
-            </button>
-          </div>
-        </div>
-        <input id={trimId} className="settings-control__range" type="range" min={-24} max={24} step={0.1}
-          value={reference.trimDb} disabled={busy} onDoubleClick={() => update({ trimDb: 0 })}
-          onChange={event => update({ trimDb: Number(event.target.value) })} />
-        <div className="reference-settings__trim-actions">
-          <button type="button" className="settings-chip" disabled={matchTrim === null}
-            title={matchTrim === null ? 'Play at least one second of audio to match levels' : 'Match once using the last three seconds of audio'}
-            onClick={() => { if (matchTrim !== null) update({ trimDb: matchTrim }) }}>Match level</button>
-        </div>
-      </div>
-    </div>}
-  </div>
+      <ReferenceImportStatus inline />
+    </SettingsTile>
+    {reference && <SettingsTile title="Compare">
+      <SegmentedField label="View" value={reference.view} disabled={busy}
+        options={[{ value: 'overlay', label: 'Overlay' }, { value: 'difference', label: 'Difference' }]}
+        onChange={view => update({ view })} />
+      <ValueStrip label="Trim" value={reference.trimDb} min={-24} max={24} step={0.1} format={formatTrim} defaultValue={0}
+        disabled={busy} onChange={trimDb => update({ trimDb })}
+        valueSlot={<TrimNumber value={reference.trimDb} disabled={busy} onChange={trimDb => update({ trimDb })} />} />
+      <SettingsAction disabled={matchTrim === null}
+        title={matchTrim === null ? 'Play at least one second of audio to match levels' : 'Match once using the last three seconds of audio'}
+        onClick={() => { if (matchTrim !== null) update({ trimDb: matchTrim }) }}>Match level</SettingsAction>
+    </SettingsTile>}
+  </>
 }
 
 export function useReferenceDrop(enabled = true): { dragging: boolean; bindings: {

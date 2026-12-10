@@ -43,7 +43,7 @@ export default function DialogApp(): JSX.Element {
 
   useLayoutEffect(() => {
     if (!config) return
-    if (config.type === 'prompt') {
+    if (config.type === 'prompt' && !config.themeSwatches) {
       inputRef.current?.focus()
       inputRef.current?.select()
     } else {
@@ -96,6 +96,7 @@ export default function DialogApp(): JSX.Element {
 
   if (!config) return <div className="dialog-root" />
 
+  const themeImport = Boolean(config.themeSwatches)
   const primaryIndex = config.defaultId ?? 0
   const isPromptPrimaryDisabled = config.type === 'prompt' && !inputValue.trim()
   // Reverse the DOM order as well as the visual order, keeping original result indices.
@@ -104,27 +105,40 @@ export default function DialogApp(): JSX.Element {
   return (
     <div className="dialog-root" onKeyDown={handleKeyDown}>
       <div
-        className="dialog-window"
+        className={themeImport ? 'dialog-window dialog-window--theme-import' : 'dialog-window'}
         role="dialog"
         aria-labelledby="dialog-title"
-        aria-describedby={config.detail ? 'dialog-message dialog-detail' : 'dialog-message'}
+        aria-describedby={[!themeImport && 'dialog-message', config.detail && 'dialog-detail'].filter(Boolean).join(' ') || undefined}
       >
         <div className="dialog-content">
           <div className="dialog-copy" ref={copyRef}>
-            <h1 className="dialog-title" id="dialog-title">{config.title}</h1>
-            <p className="dialog-message" id="dialog-message">{config.message}</p>
+            <div className="dialog-heading">
+              <h1 className="dialog-title" id="dialog-title">{config.title}</h1>
+              {config.themeSwatches && (
+                <div className="dialog-swatches" role="img" aria-label="Theme color preview">
+                  {config.themeSwatches.map((color, index) => <span key={index} style={{ backgroundColor: color }} />)}
+                </div>
+              )}
+            </div>
+            {!themeImport && <p className="dialog-message" id="dialog-message">{config.message}</p>}
             {config.detail && <p className="dialog-detail" id="dialog-detail">{config.detail}</p>}
+            {themeImport && <label htmlFor="dialog-input">{config.message}</label>}
             {config.type === 'prompt' && (
-              <input
-                ref={inputRef}
-                type="text"
-                className="dialog-input"
-                aria-label="Profile name"
-                aria-describedby="dialog-message"
-                value={inputValue}
-                placeholder={config.placeholder}
-                onChange={(event) => setInputValue(event.target.value)}
-              />
+              <div className="dialog-filename">
+                <input
+                  id="dialog-input"
+                  ref={inputRef}
+                  type="text"
+                  className="dialog-input"
+                  aria-label={themeImport ? undefined : 'Profile name'}
+                  maxLength={config.themeSwatches ? 80 : undefined}
+                  aria-describedby={themeImport ? (config.detail ? 'dialog-detail dialog-extension' : 'dialog-extension') : 'dialog-message'}
+                  value={inputValue}
+                  placeholder={config.placeholder}
+                  onChange={(event) => setInputValue(event.target.value)}
+                />
+                {themeImport && <span id="dialog-extension">.iro</span>}
+              </div>
             )}
           </div>
         </div>
@@ -132,7 +146,7 @@ export default function DialogApp(): JSX.Element {
           {buttons.map(({ label, index }) => (
             <button
               key={index}
-              ref={index === primaryIndex ? defaultButtonRef : undefined}
+              ref={index === (config.themeSwatches ? config.cancelId : primaryIndex) ? defaultButtonRef : undefined}
               type="button"
               className={[
                 'dialog-btn',

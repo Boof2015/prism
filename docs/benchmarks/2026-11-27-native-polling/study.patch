@@ -1,0 +1,2338 @@
+diff --git a/native/binding.gyp b/native/binding.gyp
+index c287629..4a3db63 100644
+--- a/native/binding.gyp
++++ b/native/binding.gyp
+@@ -37,6 +37,7 @@
+         ["OS=='mac'", {
+           "sources": [
+             "src/macos_capture.mm",
++            "src/macos_ready_notification.cpp",
+             "src/macos_input_capture.mm",
+             "src/windows_capture_stub.cpp"
+           ],
+diff --git a/native/src/macos_capture.mm b/native/src/macos_capture.mm
+index ea3bd35..e5961e1 100644
+--- a/native/src/macos_capture.mm
++++ b/native/src/macos_capture.mm
+@@ -21,6 +21,20 @@
+ 
+ namespace {
+ 
++// Benchmark-only counters. One lock-free increment per completed nonempty buffer.
++static_assert(std::atomic<uint64_t>::is_always_lock_free);
++constexpr size_t kTimeBins = 513;
++std::array<std::atomic<uint64_t>, kTimeBins> callbackUs{};
++std::atomic<uint64_t> overPeriod{0};
++std::atomic<uint64_t> coreAudioOverloads{0};
++std::atomic<uint64_t> overloadObservers{0};
++const AudioObjectPropertyAddress overloadAddress{
++    kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
++};
++OSStatus onOverload(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*) {
++    coreAudioOverloads.fetch_add(1, std::memory_order_relaxed);
++    return noErr;
++}
+ constexpr size_t kMaxQueuedChunks = 256;
+ constexpr size_t kDefaultDrainChunkLimit = 64;
+ constexpr AudioObjectID kUnknownObject = kAudioObjectUnknown;
+@@ -362,6 +376,22 @@ public:
+         stopLocked();
+     }
+ 
++    bool attachSignal(void* owner, void (*signal)(void*) noexcept) override {
++        std::lock_guard<std::mutex> lock(chunkMutex_);
++        if (readyOwner_) return false;
++        readyOwner_ = owner;
++        signal_ = signal;
++        notifyLocked();
++        return true;
++    }
++    void detachSignal(void* owner) override {
++        std::lock_guard<std::mutex> lock(chunkMutex_);
++        if (readyOwner_ != owner) return;
++        readyOwner_ = nullptr;
++        signal_ = nullptr;
++        pending_ = false;
++    }
++
+     Prism::Capture::DrainResult drain(size_t maxChunks) override {
+         const size_t drainLimit =
+             maxChunks == 0 ? kDefaultDrainChunkLimit : std::min(maxChunks, kMaxQueuedChunks);
+@@ -376,6 +406,8 @@ public:
+                 chunkQueue_.pop_front();
+             }
+             result.queueDepth = chunkQueue_.size();
++            pending_ = false;
++            notifyLocked();
+         }
+         result.chunks.reserve(drained.size());
+         while (!drained.empty()) {
+@@ -426,6 +458,7 @@ private:
+         if (!active_.load(std::memory_order_acquire) || inputData == nullptr) return noErr;
+         // tapFormat_ is configured before active_ is published and is not changed until
+         // AudioDeviceStop has joined the callback, so the realtime path needs no state lock.
++        const double entryMs = monotonicMilliseconds();
+         const AudioStreamBasicDescription format = tapFormat_;
+         const UInt32 channelCount = channelCount_.load(std::memory_order_relaxed);
+ 
+@@ -499,7 +532,11 @@ private:
+                 ++overwriteCount_;
+             }
+             chunkQueue_.push_back(std::move(chunk));
++            notifyLocked();
+         }
++        const double elapsedMs = monotonicMilliseconds() - entryMs;
++        callbackUs[std::min(kTimeBins - 1, static_cast<size_t>(elapsedMs * 1000))].fetch_add(1, std::memory_order_relaxed);
++        if (elapsedMs * format.mSampleRate > 1000.0 * frames) overPeriod.fetch_add(1, std::memory_order_relaxed);
+ 
+         return noErr;
+     }
+@@ -650,6 +687,8 @@ private:
+             return false;
+         }
+ 
++        watchingOverload_ = AudioObjectAddPropertyListener(aggregateDeviceId_, &overloadAddress, onOverload, this) == noErr;
++        if (watchingOverload_) overloadObservers.fetch_add(1, std::memory_order_relaxed);
+         const OSStatus startStatus = AudioDeviceStart(aggregateDeviceId_, ioProcId_);
+         if (startStatus != noErr) {
+             if (outErrorMessage != nullptr) {
+@@ -688,6 +727,11 @@ private:
+     void stopLocked() {
+         active_.store(false, std::memory_order_release);
+ 
++        if (watchingOverload_) {
++            AudioObjectRemovePropertyListener(aggregateDeviceId_, &overloadAddress, onOverload, this);
++            overloadObservers.fetch_sub(1, std::memory_order_relaxed);
++            watchingOverload_ = false;
++        }
+         if (aggregateDeviceId_ != kUnknownObject && ioProcId_ != nullptr) {
+             AudioDeviceStop(aggregateDeviceId_, ioProcId_);
+             AudioDeviceDestroyIOProcID(aggregateDeviceId_, ioProcId_);
+@@ -725,6 +769,16 @@ private:
+         return false;
+     }
+ 
++    void notifyLocked() noexcept {
++        if (signal_ && !pending_ && !chunkQueue_.empty()) {
++            pending_ = true;
++            signal_(readyOwner_);
++        }
++    }
++    void* readyOwner_ = nullptr;
++    void (*signal_)(void*) noexcept = nullptr;
++    bool pending_ = false;
++    bool watchingOverload_ = false;
+     mutable std::mutex stateMutex_;
+     std::mutex chunkMutex_;
+     std::deque<CapturedChunk> chunkQueue_;
+@@ -749,6 +803,15 @@ private:
+ 
+ namespace Prism::Capture {
+ 
++std::vector<uint64_t> benchmarkCallbackCounters() {
++    std::vector<uint64_t> counters;
++    for (const auto& bin : callbackUs) counters.push_back(bin.load(std::memory_order_relaxed));
++    counters.push_back(overPeriod.load(std::memory_order_relaxed));
++    counters.push_back(coreAudioOverloads.load(std::memory_order_relaxed));
++    counters.push_back(overloadObservers.load(std::memory_order_relaxed));
++    return counters;
++}
++
+ std::unique_ptr<SystemAudioCapture> createSystemAudioCapture() {
+     return std::make_unique<MacOSNativeCaptureEngine>();
+ }
+diff --git a/native/src/system_audio_capture.h b/native/src/system_audio_capture.h
+index dd9dff3..de02e82 100644
+--- a/native/src/system_audio_capture.h
++++ b/native/src/system_audio_capture.h
+@@ -69,11 +69,19 @@ public:
+         return {left, right};
+     }
+     virtual void stop() = 0;
++#if defined(__APPLE__)
++    virtual bool attachSignal(void*, void (*)(void*) noexcept) { return false; }
++    virtual void detachSignal(void*) {}
++#endif
+     virtual DrainResult drain(size_t maxChunks = 64) = 0;
+     virtual double nowMilliseconds() const = 0;
+     virtual const char* backendName() const = 0;
+ };
+ 
+ std::unique_ptr<SystemAudioCapture> createSystemAudioCapture();
++#if defined(__APPLE__)
++std::vector<uint64_t> benchmarkCallbackCounters();
++
++#endif
+ 
+ }  // namespace Prism::Capture
+diff --git a/native/src/system_audio_capture_napi.cpp b/native/src/system_audio_capture_napi.cpp
+index 4a7c538..80a59c4 100644
+--- a/native/src/system_audio_capture_napi.cpp
++++ b/native/src/system_audio_capture_napi.cpp
+@@ -1,6 +1,7 @@
+ #include "system_audio_capture_napi.h"
+ 
+ #include "system_audio_capture.h"
++#include "macos_ready_notification.h"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -132,6 +133,9 @@ Napi::Value Start(const Napi::CallbackInfo& info) {
+ 
+     // Stop before setting startup routing: the previous device's channel count
+     // must not clamp a route intended for the new device.
++#if defined(__APPLE__)
++    stopMacReadyNotification(info.Env());
++#endif
+     activeCapture()->stop();
+     activeCapture()->setChannelRouting(0, 1);
+ 
+@@ -177,6 +181,9 @@ Napi::Value SetChannelRouting(const Napi::CallbackInfo& info) {
+ }
+ 
+ Napi::Value Stop(const Napi::CallbackInfo& info) {
++#if defined(__APPLE__)
++    stopMacReadyNotification(info.Env());
++#endif
+     activeCapture()->stop();
+     return info.Env().Undefined();
+ }
+@@ -203,6 +210,15 @@ void RegisterCaptureObject(Napi::Env env, Napi::Object exports, const char* expo
+     capture.Set("start", Napi::Function::New(env, Start));
+     capture.Set("stop", Napi::Function::New(env, Stop));
+     capture.Set("drain", Napi::Function::New(env, Drain));
++#if defined(__APPLE__)
++    registerMacReadyNotification(env, capture, activeCapture().get());
++    capture.Set("callbackCounters", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
++        const auto counters = Prism::Capture::benchmarkCallbackCounters();
++        auto result = Napi::Array::New(info.Env(), counters.size());
++        for (size_t i = 0; i < counters.size(); ++i) result.Set(i, Napi::Number::New(info.Env(), counters[i]));
++        return result;
++    }));
++#endif
+     capture.Set("nowMilliseconds", Napi::Function::New(env, NowMilliseconds));
+     capture.Set("setChannelRouting", Napi::Function::New(env, SetChannelRouting));
+     exports.Set(exportName, capture);
+diff --git a/package.json b/package.json
+index 3951e07..68f6afd 100644
+--- a/package.json
++++ b/package.json
+@@ -4,6 +4,9 @@
+   "description": "Open-source audio metering and visualization tool",
+   "main": "./out/main/index.js",
+   "scripts": {
++    "bench:latency": "node scripts/benchmark/run.mjs",
++    "bench:latency:report": "node scripts/benchmark/report.mjs",
++    "test:latency": "node scripts/benchmark/test.mjs",
+     "dev": "node ./scripts/build/writeAppBuildMetadata.cjs && electron-vite dev",
+     "dev:mac": "node ./scripts/build/writeAppBuildMetadata.cjs && env -u ELECTRON_RUN_AS_NODE electron-vite dev",
+     "build": "electron-vite build && node ./scripts/build/writeAppBuildMetadata.cjs",
+diff --git a/src/main/index.ts b/src/main/index.ts
+index 56bcf9b..3a06804 100644
+--- a/src/main/index.ts
++++ b/src/main/index.ts
+@@ -93,6 +93,12 @@ import { resolveTrayAssetPath } from './services/trayAssets'
+ import { DawBridgeService } from './services/dawBridgeService'
+ import type { DawBridgeAudioBatch, DawBridgeSnapshot } from '../types/dawBridge'
+ 
++const latencyBenchmarkDirectory = process.env.PRISM_LATENCY_BENCHMARK === '1'
++  ? process.env.PRISM_LATENCY_BENCHMARK_DIR : undefined
++if (latencyBenchmarkDirectory) {
++  app.setPath('userData', join(resolve(latencyBenchmarkDirectory), 'user-data'))
++}
++let latencyBenchmarkStarted = false
+ let mainWindow: BrowserWindow | null = null
+ let windowDocking: WindowDockingService | null = null
+ const dockingGeometryGuard = new DockingGeometryGuard()
+@@ -2843,6 +2849,11 @@ function setupIPC(): void {
+     if (!isMainRendererWindow(targetWindow)) return
+ 
+     mainRendererReady = true
++    if (latencyBenchmarkDirectory && !latencyBenchmarkStarted && mainWindow) {
++      latencyBenchmarkStarted = true
++      const benchmarkWindow = mainWindow
++      void import('./latencyBenchmark').then(({ runLatencyBenchmark }) => runLatencyBenchmark(benchmarkWindow))
++    }
+     windowDocking?.ready()
+     void processPendingProfileOpenPaths()
+   })
+diff --git a/src/preload/index.ts b/src/preload/index.ts
+index a6e87b7..0dddb7c 100644
+--- a/src/preload/index.ts
++++ b/src/preload/index.ts
+@@ -368,11 +368,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
+ let nativeAddonModule: NativeAddonModule | null = null
+ try {
+   const isDev = process.env.NODE_ENV === 'development'
+-  const modulePath = isDev
++  const isLatencyBenchmark = process.env.PRISM_LATENCY_BENCHMARK === '1'
++  const modulePath = isDev || isLatencyBenchmark
+     ? require('path').join(__dirname, '../../native/build/Release/visualizer_dsp.node')
+     : require('path').join(process.resourcesPath!, 'native/visualizer_dsp.node')
+   nativeAddonModule = require(modulePath) as NativeAddonModule
+-} catch {
++} catch (error) {
++  if (process.env.PRISM_LATENCY_BENCHMARK === '1') console.error('Benchmark native addon load failed:', error)
+   console.warn('Native DSP module not available — using JS fallback')
+ }
+ 
+diff --git a/src/renderer/audio/AudioCapture.ts b/src/renderer/audio/AudioCapture.ts
+index a1c02b8..4814435 100644
+--- a/src/renderer/audio/AudioCapture.ts
++++ b/src/renderer/audio/AudioCapture.ts
+@@ -6,6 +6,7 @@
+  */
+ 
+ import { audioRouter } from './AudioRouter'
++import { latencyProbe, pollingControl } from '../benchmark/latencyProbe'
+ import { nativeVisualizerTransport } from './NativeVisualizerTransport'
+ import { RollingAudioBuffer } from './RollingAudioBuffer'
+ import { ChannelActivity, type ChannelActivitySnapshot } from './ChannelActivity'
+@@ -440,6 +441,8 @@ class DeviceInputCaptureBackend implements CaptureBackend {
+ }
+ 
+ interface NativePolledCaptureModule {
++  subscribeReady?: (ready: () => void) => void
++  unsubscribeReady?: () => void
+   getSupport: () => { available: boolean; reason: string | null }
+   start: (deviceId?: string, routing?: CaptureChannelRouting) => NativeCaptureStartResult
+   setChannelRouting?: (left: number, right: number) => CaptureChannelRouting
+@@ -452,6 +455,8 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
+   abstract readonly kind: CaptureBackendKind
+ 
+   private readonly chunkListeners = new Set<(chunk: CaptureChunk) => void>()
++  private cancelReady: (() => void) | null = null
++  private pollFrame: number | null = null
+   private pollTimer: number | null = null
+   private active = false
+   private sampleRate = 48000
+@@ -508,7 +513,12 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
+     this.activeSourceLabel = startResult.deviceLabel || null
+     this.supportReason = null
+     this.active = true
+-    this.startPolling()
++    try {
++      this.startPolling()
++    } catch (error) {
++      await this.stop()
++      throw error
++    }
+   }
+ 
+   async stop(): Promise<void> {
+@@ -582,21 +592,26 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
+   private startPolling(): void {
+     this.stopPolling()
+ 
++    const notify = this.kind === 'native-macos' && pollingControl.notify
+     const poll = (): void => {
+       if (!this.active) return
+ 
+       let chunkCount = 0
+       let queueDepth = 0
+       try {
++        const drainStart = latencyProbe?.active ? performance.now() : 0
+         const result = this.getNativeCaptureModule()?.drain(32) as NativeCaptureDrainResult | undefined
+         chunkCount = result?.chunks.length ?? 0
+         queueDepth = result?.queueDepth ?? 0
+         if (result) {
++          latencyProbe?.poll(chunkCount, drainStart, queueDepth)
+           const deliveredChunks = selectNativeChunksForDelivery(
+             result,
+             this.shouldTrimBacklogForLiveCapture(),
+           )
++          latencyProbe?.nativeDrain(result.overwriteCount, result.queueDepth, result.chunks.length - deliveredChunks.length)
+           for (const chunk of deliveredChunks) {
++            latencyProbe?.receipt(chunk.sequence, chunk.capturedAtMilliseconds, chunk.left.length, Math.max(...(chunk.sourceChannelPeaks ?? [])))
+             const routedChunk: CaptureChunk = {
+               left: chunk.left,
+               right: chunk.right,
+@@ -618,13 +633,51 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
+         return
+       }
+ 
+-      this.pollTimer = window.setTimeout(poll, resolveNativeCapturePollDelay(chunkCount, queueDepth))
++      if (notify) return
++      if (pollingControl.onFrames) this.pollFrame = window.requestAnimationFrame(poll)
++      else this.pollTimer = window.setTimeout(poll, resolveNativeCapturePollDelay(chunkCount, queueDepth))
+     }
+ 
+-    this.pollTimer = window.setTimeout(poll, 0)
++    if (!notify) {
++      this.pollTimer = window.setTimeout(poll, 0)
++      return
++    }
++    const api = this.getNativeCaptureModule()
++    if (!api?.subscribeReady || !api.unsubscribeReady) throw new Error('Missing benchmark notification transport')
++    let live = true
++    let lastDrain = performance.now()
++    const deliver = () => {
++      if (!live) return
++      this.pollTimer = null
++      lastDrain = performance.now()
++      poll()
++    }
++    const ready = () => {
++      if (!live || this.pollTimer !== null) return
++      const wait = isDocumentHidden() ? 16 - (performance.now() - lastDrain) : 0
++      if (wait > 0) this.pollTimer = window.setTimeout(deliver, wait)
++      else deliver()
++    }
++    const visibility = () => {
++      if (live && !isDocumentHidden() && this.pollTimer !== null) {
++        window.clearTimeout(this.pollTimer)
++        deliver()
++      }
++    }
++    api.subscribeReady(ready)
++    document.addEventListener('visibilitychange', visibility)
++    this.cancelReady = () => {
++      live = false
++      document.removeEventListener('visibilitychange', visibility)
++      api.unsubscribeReady!()
++    }
+   }
+ 
+   private stopPolling(): void {
++    this.cancelReady?.()
++    this.cancelReady = null
++    if (this.pollFrame !== null) window.cancelAnimationFrame(this.pollFrame)
++    this.pollFrame = null
+     if (this.pollTimer !== null) {
+       window.clearTimeout(this.pollTimer)
+       this.pollTimer = null
+diff --git a/src/renderer/audio/AudioRouter.ts b/src/renderer/audio/AudioRouter.ts
+index 9850e4e..0187a2f 100644
+--- a/src/renderer/audio/AudioRouter.ts
++++ b/src/renderer/audio/AudioRouter.ts
+@@ -5,6 +5,7 @@
+  */
+ 
+ import { AUDIO_SCOPE_KINDS, type AudioScopeKind } from '../../types/scope'
++import { latencyProbe } from '../benchmark/latencyProbe'
+ import type { CaptureBackendKind } from '../../types/capture'
+ import type { DawTransportSnapshot } from '../../types/dawBridge'
+ 
+@@ -259,6 +260,7 @@ export class AudioRouter {
+   private demandListeners = new Set<(demand: NormalizedVisualizerConsumerDemand) => void>()
+ 
+   private emitSessionState(): void {
++    latencyProbe?.sessionChanged(this._sessionId)
+     const state = this.getSessionState()
+     for (const listener of this.sessionListeners) {
+       listener(state)
+@@ -618,6 +620,7 @@ export class AudioRouter {
+     const tracker = this.scopeLatency[scope]
+     const now = performance.now()
+     for (const record of records) {
++      latencyProbe?.consume(scope, record.sequence)
+       const captureToScopeMs = Math.max(0, now - record.capturedAt)
+       tracker.lastCaptureToScopeMs = captureToScopeMs
+       tracker.latencyWindow.push(captureToScopeMs)
+diff --git a/src/renderer/main.tsx b/src/renderer/main.tsx
+index 74d8f82..25a7bf6 100644
+--- a/src/renderer/main.tsx
++++ b/src/renderer/main.tsx
+@@ -24,6 +24,10 @@ const windowMode = params.get('mode')
+ const windowRole = params.get('window')
+ const scopeKind = params.get('scope')
+ 
++if (typeof __PRISM_LATENCY_BENCHMARK__ !== 'undefined' && __PRISM_LATENCY_BENCHMARK__ && windowRole === 'main') {
++  void import('./benchmark/controller').then(({ installLatencyBenchmark }) => installLatencyBenchmark())
++}
++
+ if (windowMode !== 'dialog' && windowRole !== 'now-playing-config') {
+   bootstrapWindowBackgroundFromQuery()
+ }
+diff --git a/src/renderer/visualizers/Oscilloscope.ts b/src/renderer/visualizers/Oscilloscope.ts
+index e1f5c70..eaba6ca 100644
+--- a/src/renderer/visualizers/Oscilloscope.ts
++++ b/src/renderer/visualizers/Oscilloscope.ts
+@@ -1,3 +1,4 @@
++import { latencyProbe } from '../benchmark/latencyProbe'
+ import { audioRouter } from '../audio/AudioRouter'
+ import {
+   oscilloscope as defaultNativeOscilloscope,
+@@ -111,6 +112,7 @@ export class Oscilloscope {
+     this.dataSource = dataSource ?? defaultOscilloscopeDataSource
+     this.nativeAnalyzer = nativeAnalyzer === undefined ? defaultNativeOscilloscope : (nativeAnalyzer ?? defaultNativeOscilloscope)
+     this.frameLoop = new VisualizerFrameLoop({
++      benchmarkScope: 'oscilloscope',
+       frameScheduler,
+       shouldRun: () => this.dataSource.isPlaying(),
+       onFrame: this.drawFrame,
+@@ -353,6 +355,7 @@ export class Oscilloscope {
+       ctx.lineTo(x, y)
+     }
+     ctx.stroke()
++    latencyProbe?.drawn()
+   }
+ 
+   private renderStaticLayer(): void {
+diff --git a/src/renderer/visualizers/SpectrumAnalyzer.ts b/src/renderer/visualizers/SpectrumAnalyzer.ts
+index 6a4cd70..6fd49ec 100644
+--- a/src/renderer/visualizers/SpectrumAnalyzer.ts
++++ b/src/renderer/visualizers/SpectrumAnalyzer.ts
+@@ -1,3 +1,4 @@
++import { latencyProbe } from '../benchmark/latencyProbe'
+ import { REFERENCE_SAMPLE_RATE, type SpectrumReferenceAsset, type SpectrumReferenceSettings, type SpectrumReferenceLevel } from '../../types/spectrumReference'
+ import { referenceBins, referenceDbAt, differenceReferenceBins, ReferenceCurveTransition } from './referenceCurve'
+ import { audioRouter } from '../audio/AudioRouter'
+@@ -359,6 +360,7 @@ export class SpectrumAnalyzer {
+     this.heatLut = buildHeatLUT(this.options.heatColors)
+     this.heatmapColors = new SpectrumHeatmapColors(this.heatLut)
+     this.frameLoop = new VisualizerFrameLoop({
++      benchmarkScope: 'spectrum',
+       frameScheduler,
+       shouldRun: () => this.dataSource.isPlaying() || this.options.referenceImporting || performance.now() < this.referenceSettleUntil,
+       onFrame: this.drawFrame,
+@@ -1399,6 +1401,7 @@ export class SpectrumAnalyzer {
+     this.ensureStaticLayer(minFrequency, maxFrequency)
+     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
+     this.ctx.drawImage(this.staticLayerCanvas, 0, 0)
++    latencyProbe?.drawn()
+   }
+ 
+   private ensureStaticLayer(minFrequency: number, maxFrequency: number): void {
+diff --git a/src/renderer/visualizers/VUMeter.ts b/src/renderer/visualizers/VUMeter.ts
+index 70ab830..0bb23a6 100644
+--- a/src/renderer/visualizers/VUMeter.ts
++++ b/src/renderer/visualizers/VUMeter.ts
+@@ -1,3 +1,4 @@
++import { latencyProbe } from '../benchmark/latencyProbe'
+ import { audioRouter } from '../audio/AudioRouter'
+ import {
+   vumeter as nativeVUMeter,
+@@ -334,6 +335,7 @@ export class VUMeter {
+     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeVUMeter : nativeAnalyzer
+     this.meterBallistics = new VUMeterBallistics(this.dataSource.getSampleRate())
+     this.frameLoop = new VisualizerFrameLoop({
++      benchmarkScope: 'vumeter',
+       frameScheduler,
+       shouldRun: () => this.dataSource.isPlaying(),
+       onFrame: this.drawFrame,
+@@ -1385,6 +1387,7 @@ export class VUMeter {
+     } else {
+       this.drawBarMode(width, height)
+     }
++    latencyProbe?.drawn()
+   }
+ 
+   dispose(): void {
+diff --git a/src/renderer/visualizers/Vectorscope.ts b/src/renderer/visualizers/Vectorscope.ts
+index a9cceb0..d19868a 100644
+--- a/src/renderer/visualizers/Vectorscope.ts
++++ b/src/renderer/visualizers/Vectorscope.ts
+@@ -1,3 +1,4 @@
++import { latencyProbe } from '../benchmark/latencyProbe'
+ import { audioRouter } from '../audio/AudioRouter'
+ import { vectorscope as nativeVectorscope, type VectorscopeNativeAnalyzer } from '../audio/native'
+ import {
+@@ -121,6 +122,7 @@ export class Vectorscope {
+     this.dataSource = dataSource ?? defaultVectorscopeDataSource
+     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeVectorscope : nativeAnalyzer
+     this.frameLoop = new VisualizerFrameLoop({
++      benchmarkScope: 'vectorscope',
+       frameScheduler,
+       shouldRun: () => this.dataSource.isPlaying(),
+       onFrame: this.drawFrame,
+@@ -322,6 +324,7 @@ export class Vectorscope {
+     this.renderStaticLayer()
+     if (this.gpuRenderer) this.gpuRenderer.present(ctx)
+     else ctx.drawImage(offscreenCanvas, 0, 0)
++    latencyProbe?.drawn()
+   }
+ 
+   private isNativeAvailable(): boolean {
+diff --git a/src/renderer/visualizers/visualizerFrameLoop.ts b/src/renderer/visualizers/visualizerFrameLoop.ts
+index aa7f1a1..5433f9f 100644
+--- a/src/renderer/visualizers/visualizerFrameLoop.ts
++++ b/src/renderer/visualizers/visualizerFrameLoop.ts
+@@ -1,12 +1,15 @@
+ import { FrameScheduler } from './frameScheduler'
++import { latencyProbe, type BenchScope } from '../benchmark/latencyProbe'
+ 
+ interface VisualizerFrameLoopOptions {
++  benchmarkScope?: BenchScope
+   frameScheduler?: FrameScheduler
+   shouldRun: () => boolean
+   onFrame: () => void
+ }
+ 
+ export class VisualizerFrameLoop {
++  private readonly benchmarkScope?: BenchScope
+   private readonly frameScheduler: FrameScheduler
+   private readonly shouldRun: () => boolean
+   private readonly onFrame: () => void
+@@ -14,7 +17,8 @@ export class VisualizerFrameLoop {
+   private isStarted = false
+   private isInvalidated = false
+ 
+-  constructor({ frameScheduler, shouldRun, onFrame }: VisualizerFrameLoopOptions) {
++  constructor({ frameScheduler, shouldRun, onFrame, benchmarkScope }: VisualizerFrameLoopOptions) {
++    this.benchmarkScope = benchmarkScope
+     this.frameScheduler = frameScheduler ?? new FrameScheduler()
+     this.shouldRun = shouldRun
+     this.onFrame = onFrame
+@@ -67,7 +71,12 @@ export class VisualizerFrameLoop {
+   private tick = (): void => {
+     if (!this.isStarted) return
+     this.isInvalidated = false
+-    this.onFrame()
++    if (latencyProbe?.active && this.benchmarkScope) {
++      latencyProbe.beginFrame(this.benchmarkScope)
++      try { this.onFrame() } finally { latencyProbe.endFrame() }
++    } else {
++      this.onFrame()
++    }
+     this.sync()
+   }
+ }
+diff --git a/src/types/nativeCapture.ts b/src/types/nativeCapture.ts
+index bb2f699..272da52 100644
+--- a/src/types/nativeCapture.ts
++++ b/src/types/nativeCapture.ts
+@@ -51,6 +51,8 @@ export interface NativeCaptureDrainResult {
+ }
+ 
+ export interface NativeSystemCaptureAPI {
++  subscribeReady?: (ready: () => void) => void
++  unsubscribeReady?: () => void
+   getSupport: () => NativeCaptureSupport
+   listOutputDevices: () => NativeCaptureSource[]
+   start: (
+diff --git a/native/src/macos_ready_notification.cpp b/native/src/macos_ready_notification.cpp
+new file mode 100644
+index 0000000..6e08ba1
+--- /dev/null
++++ b/native/src/macos_ready_notification.cpp
+@@ -0,0 +1,105 @@
++#include "macos_ready_notification.h"
++#include "system_audio_capture.h"
++
++#include <atomic>
++#include <mach/mach.h>
++#include <mach/semaphore.h>
++#include <mach/task.h>
++#include <memory>
++#include <thread>
++
++namespace {
++struct Subscription {
++    napi_env env;
++    Prism::Capture::SystemAudioCapture* engine;
++    napi_threadsafe_function callback = nullptr;
++    semaphore_t semaphore = SEMAPHORE_NULL;
++    std::atomic<bool> stopping{false};
++    bool closing = false;
++    std::thread worker;
++};
++
++// Each renderer environment installs and removes its own subscription on its JS thread.
++// The capture queue additionally verifies ownership when attaching/detaching the signal.
++thread_local Subscription* current = nullptr;
++
++void signalReady(void* opaque) noexcept {
++    semaphore_signal(static_cast<Subscription*>(opaque)->semaphore);
++}
++
++void dispose(void* opaque) {
++    std::unique_ptr<Subscription> sub(static_cast<Subscription*>(opaque));
++    if (current == sub.get()) current = nullptr;
++    sub->engine->detachSignal(sub.get());
++    sub->stopping.store(true, std::memory_order_release);
++    semaphore_signal(sub->semaphore);
++    if (sub->worker.joinable()) sub->worker.join();
++    if (sub->callback && !sub->closing) napi_release_threadsafe_function(sub->callback, napi_tsfn_abort);
++    semaphore_destroy(mach_task_self(), sub->semaphore);
++}
++
++Napi::Value subscribe(const Napi::CallbackInfo& info) {
++    const auto env = info.Env();
++    if (!info.Length() || !info[0].IsFunction() || current) {
++        Napi::Error::New(env, "Expected one active data-ready subscription").ThrowAsJavaScriptException();
++        return env.Undefined();
++    }
++    auto sub = std::make_unique<Subscription>();
++    sub->env = env;
++    sub->engine = static_cast<Prism::Capture::SystemAudioCapture*>(info.Data());
++    if (semaphore_create(mach_task_self(), &sub->semaphore, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) {
++        Napi::Error::New(env, "Could not create ready semaphore").ThrowAsJavaScriptException();
++        return env.Undefined();
++    }
++    if (napi_create_threadsafe_function(env, info[0], nullptr, Napi::String::New(env, "CoreAudio ready"),
++            1, 1, nullptr, nullptr, nullptr, nullptr, &sub->callback) != napi_ok) {
++        semaphore_destroy(mach_task_self(), sub->semaphore);
++        Napi::Error::New(env, "Could not create renderer callback").ThrowAsJavaScriptException();
++        return env.Undefined();
++    }
++    auto* state = sub.get();
++    // Install the cleanup hook after creating the TSFN, so capture is detached
++    // and the helper joined before Node's own environment cleanup releases it.
++    if (napi_add_env_cleanup_hook(env, dispose, state) != napi_ok) {
++        dispose(sub.release());
++        Napi::Error::New(env, "Could not register notification cleanup").ThrowAsJavaScriptException();
++        return env.Undefined();
++    }
++    current = sub.release();
++    try {
++        state->worker = std::thread([state]() {
++            for (;;) {
++                const auto result = semaphore_wait(state->semaphore);
++                if (state->stopping.load(std::memory_order_acquire)) break;
++                if (result == KERN_ABORTED) continue;
++                if (result != KERN_SUCCESS) break;
++                const auto status = napi_call_threadsafe_function(state->callback, nullptr, napi_tsfn_nonblocking);
++                if (status == napi_closing) { state->closing = true; break; }
++                if (status != napi_ok && status != napi_queue_full) break;
++            }
++        });
++        if (state->engine->attachSignal(state, signalReady)) {
++            napi_unref_threadsafe_function(env, state->callback);
++            return env.Undefined();
++        }
++    } catch (const std::system_error&) {
++        // Unwind semaphore, callback, helper and environment hook together.
++    }
++    stopMacReadyNotification(env);
++    Napi::Error::New(env, "Could not attach the capture notifier").ThrowAsJavaScriptException();
++    return env.Undefined();
++}
++}
++
++void stopMacReadyNotification(Napi::Env env) {
++    if (!current || current->env != static_cast<napi_env>(env)) return;
++    napi_remove_env_cleanup_hook(env, dispose, current);
++    dispose(current);
++}
++
++void registerMacReadyNotification(Napi::Env env, Napi::Object capture, Prism::Capture::SystemAudioCapture* engine) {
++    capture.Set("subscribeReady", Napi::Function::New(env, subscribe, "subscribeReady", engine));
++    capture.Set("unsubscribeReady", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
++        stopMacReadyNotification(info.Env());
++    }));
++}
+diff --git a/native/src/macos_ready_notification.h b/native/src/macos_ready_notification.h
+new file mode 100644
+index 0000000..4ae8b3a
+--- /dev/null
++++ b/native/src/macos_ready_notification.h
+@@ -0,0 +1,8 @@
++#pragma once
++#if defined(__APPLE__)
++#include <napi.h>
++#include "system_audio_capture.h"
++
++void registerMacReadyNotification(Napi::Env env, Napi::Object capture, Prism::Capture::SystemAudioCapture* engine);
++void stopMacReadyNotification(Napi::Env env);
++#endif
+diff --git a/scripts/benchmark/README.md b/scripts/benchmark/README.md
+new file mode 100644
+index 0000000..918e749
+--- /dev/null
++++ b/scripts/benchmark/README.md
+@@ -0,0 +1,39 @@
++# Native capture polling study
++
++Use a separate checkout at the base commit in the accompanying report. Apply the study patch, install the locked dependencies, and use a Mac with CoreAudio output capture enabled. The runner opens an isolated Prism window and plays a quiet stereo signal through the default output. Keep the display, device, power supply and rack settings fixed. Close other audio players. Raw artifacts use a new directory for every invocation.
++
++```sh
++npm ci
++npm run typecheck
++npm run test:latency
++npm run bench:latency -- --quick --smoke
++npm run bench:latency
++npm run bench:latency -- --paired
++npm run bench:latency:report -- benchmark-results/<paired-run>
++node scripts/benchmark/compare.mjs benchmark-results/<paired-run>
++```
++
++The full run builds the addon and production bundles, checks native capture and DSP, waits for nominal thermals after compilation, and measures the default rack at display-sync and the 60 FPS target. A developer who has just rebuilt the exact addon can pass `--reuse-addon`. The runner records its SHA-256. All timer, native queue, draw, and Chromium tracing probes are private to this checkout.
++
++## Measurements
++
++Polling runs exercise a changing stereo signal, digital zeros, player stop/resume, an 8 ms busy task every 40 ms on the renderer, and actual window hide/show. Each workload has three 20-second untraced runs with a four-second warmup. Repeats alternate target and workload order. Separate five-second traces identify presented frames. Record the visibility Electron actually reports on hide. Preserve its production background-throttling setting.
++
++The attribution control holds real audio delivery on animation frames in both arms. One arm also schedules an eight-millisecond timer to drain an inactive native input queue. Four alternating pairs at each target estimate the incremental cost of roughly as many independent wake opportunities as the observed empty polls. Compare the measured callback rate with the real empty-poll rate. These controls change delivery cadence and use a different empty queue. Their incremental CPU and wakeups estimate plausibility only. They cannot establish savings or latency for a replacement.
++
++The raw files retain process identity, cumulative CPU seconds and OS-reported idle wakeups/s, primed before every sample. CPU is the sum of process CPU deltas per elapsed second. The rate of JavaScript polls is a separate counter. Empty-drain timing is elapsed renderer time. The callback histogram has one-microsecond bins and an open-ended final bin at 512 microseconds. Over-period callbacks and CoreAudio processor-overload notifications are counted separately. A missing overload listener yields an unavailable result.
++
++The observer retains calibrated native receipt, renderer delivery, scope consumption, draw completion and exact Chromium frame associations. See the archived latency methodology in docs/latency.md. Delivery jitter is the absolute difference between consecutive renderer-receipt intervals and the corresponding native capture intervals. For playback resume, report the first captured non-silent chunk following the restart command and its associated draw and presentation. Software uncertainty and trace coverage accompany the percentiles. Physical pixel response is outside the benchmark.
++
++The adoption criterion for a notification implementation is a repeatable 5% whole-app CPU reduction or 15% fewer whole-app idle wakeups in a normal workload. A repeatable latency regression, uncertainty too large to resolve 0.5 ms, a regression in the other efficiency measure, or impaired sample delivery precludes adoption. The experiment applies only to Mac system-output capture.
++
++
++The paired experiment uses one addon and one renderer bundle. Each arm restarts the same real system capture and warms up for three seconds. Three 12-second untraced pairs and three four-second trace pairs run per workload and target. The second repeat reverses the arm, workload and frame-target order. Each trace ends with a 100 ms drain of pending presentation events. The callback helper, native wake signal and data-ready subscription exist only in the notification arm. A bounded 32-chunk drain rearms the queue under its existing mutex. The CoreAudio callback signals a preallocated Mach semaphore. A helper thread schedules the JavaScript callback.
++
++The lifecycle preflight verifies pending work at registration, native coalescing, rearming a backlog larger than 32, sample values, session restart and live renderer reload/teardown. It checks switching to a distinct output when one is present. The renderer unit test exercises the hidden-document timer and a stale callback after stop.
++
++The comparison uses the paired run as its statistical unit. It reports relative whole-app CPU and wakeup savings, per-scope timing deltas, one-sided 95% t bounds for between-run variation, and an additional conservative allowance for both arms’ measured software-clock uncertainty. Three repeats cannot resolve all tail differences. Chromium's macOS presentation feedback has additional unquantified estimation error.
++
++Repeat externally contaminated pairs with `--repeat-pairs probe-60-silence-1` alongside `--paired`, specifying a fresh output directory. Keep the original pair and record the reason for its exclusion. The report excludes hidden-window and transition-spanning frames from the visible presentation population for hide/show runs.
++
++For forked Chromium frames, the analyzer requires the original fully presented reporter and the presentation-side fork to share the exact 64-bit display ID, layer-tree host, renderer process, source and terminal presentation timestamp. It preserves decimal IDs before JSON number conversion. An incomplete source frame, ambiguous identity or missing feedback remains unmatched.
+diff --git a/scripts/benchmark/check-native.cjs b/scripts/benchmark/check-native.cjs
+new file mode 100644
+index 0000000..e18c7f9
+--- /dev/null
++++ b/scripts/benchmark/check-native.cjs
+@@ -0,0 +1,8 @@
++const assert = require('node:assert/strict')
++const addon = require(process.argv[2])
++for (const key of ['spectrum', 'oscilloscope', 'vectorscope', 'vumeter', 'macosCapture']) {
++  assert.ok(addon[key], `Missing native export: ${key}`)
++}
++assert.equal(addon.macosCapture.getSupport().available, true, 'Native system capture unavailable')
++assert.equal(typeof addon.macosCapture.nowMilliseconds(), 'number')
++console.log('[latency] Native addon preflight passed in Electron', process.versions.electron, 'ABI', process.versions.modules)
+diff --git a/scripts/benchmark/compare.mjs b/scripts/benchmark/compare.mjs
+new file mode 100644
+index 0000000..ca865b1
+--- /dev/null
++++ b/scripts/benchmark/compare.mjs
+@@ -0,0 +1,60 @@
++import { readFile, writeFile } from 'node:fs/promises'
++import { resolve, join } from 'node:path'
++
++// Each observation is a paired run. Chunks and scopes sharing frames are correlated.
++// For the full experiment there are three independent-in-order paired observations
++// per cell. Intervals are descriptive, conditional on this machine and run sequence.
++export function pairedSummary(values) {
++  if (values.some(v => !Number.isFinite(v)) || !values.length) return null
++  const mean = values.reduce((a,b) => a + b, 0) / values.length
++  const t95 = { 2: 6.314, 3: 2.920, 4: 2.353 }[values.length]
++  const error = t95 && t95 * Math.sqrt(values.reduce((sum,v) => sum + (v - mean) ** 2, 0) / ((values.length - 1) * values.length))
++  return { values, mean, lower95: error == null ? null : mean - error, upper95: error == null ? null : mean + error }
++}
++
++export function compare(runs) {
++  const cells = []
++  for (const target of ['display-sync', 60]) for (const work of ['active','silence','resume','contention','restore']) {
++    const pairsFor = mode => {
++      const filtered = runs.filter(r => r.target === target && r.work === work && r.mode === mode)
++      return filtered.filter(r => r.variant === 'poll').sort((a,b) => a.repeat - b.repeat).map(poll => {
++        const notify = filtered.find(r => r.variant === 'notify' && r.repeat === poll.repeat)
++        if (!notify) throw new Error('Missing paired result for ' + poll.id)
++        return { poll, notify }
++      })
++    }
++    const probe = pairsFor('probe'), trace = pairsFor('trace')
++    if (!probe.length || !trace.length) continue
++    const gain = metric => pairedSummary(probe.map(({poll,notify}) => {
++      if (!poll.processes || !notify.processes || poll.processes[metric] <= 0) return NaN
++      return 100 * (poll.processes[metric] - notify.processes[metric]) / poll.processes[metric]
++    }))
++    const losses = [...probe,...trace].flatMap(({poll,notify}) => [poll,notify].map(r => ({
++      run: r.id, problems: r.problems, overwrites: r.routerOverwrites + r.counters.nativeOverwrites,
++      gaps: r.counters.sequenceGaps, overPeriod: r.callback?.overBlockPeriod, overloads: r.callback?.coreAudioOverloads,
++      rejectedFrames: r.presentation?.rejectedFrames, unlinkedRecords: r.presentation && r.presentation.eligible - r.presentation.matched,
++    })))
++    const latency = []
++    for (const [pairs,endpoint] of [[probe,'captureToDrawMs'],[trace,'captureToPresentationMs']]) {
++      for (const scope of probe[0].poll.scopes.map(s => s.scope)) for (const percentile of ['median','p95','p99']) {
++        const values = pairs.map(({poll,notify}) => {
++          const forScope = r => r.scopes.find(s => s.scope === scope)[endpoint]?.[percentile]
++          const a = forScope(poll), b = forScope(notify)
++          return a == null || b == null ? NaN : b - a
++        })
++        const deltaMs = pairedSummary(values)
++        const maxClockAllowanceMs = Math.max(...pairs.map(({poll,notify}) => poll.softwareUncertaintyMs + notify.softwareUncertaintyMs))
++        latency.push({ scope, endpoint, percentile, deltaMs, maxClockAllowanceMs,
++          upperWithClockMs: deltaMs?.upper95 == null ? null : deltaMs.upper95 + maxClockAllowanceMs })
++      }
++    }
++    cells.push({ target, work, cpuSavingPct: gain('cpuMsPerSecond'), wakeSavingPct: gain('idleWakeupsPerSecond'), latency, losses })
++  }
++  return cells
++}
++
++if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
++  const dir = resolve(process.argv[2])
++  const runs = JSON.parse(await readFile(join(dir, 'polling-summary.json'), 'utf8'))
++  await writeFile(join(dir,'comparison.json'), JSON.stringify(compare(runs), null, 2))
++}
+diff --git a/scripts/benchmark/cooldown.cjs b/scripts/benchmark/cooldown.cjs
+new file mode 100644
+index 0000000..e07a1f6
+--- /dev/null
++++ b/scripts/benchmark/cooldown.cjs
+@@ -0,0 +1,32 @@
++const { app, powerMonitor, powerSaveBlocker } = require('electron')
++const { writeFile } = require('node:fs/promises')
++const { mkdirSync } = require('node:fs')
++const { join } = require('node:path')
++const { setTimeout: delay } = require('node:timers/promises')
++
++const userData = join(process.env.PRISM_LATENCY_BENCHMARK_DIR, 'cooldown-user-data')
++mkdirSync(userData, { recursive: true })
++app.setPath('userData', userData)
++app.whenReady().then(async () => {
++  app.dock?.hide()
++  const blocker = powerSaveBlocker.start('prevent-display-sleep')
++  const quick = process.env.PRISM_BENCH_DURATION === '3'
++  const minimumSeconds = quick ? 0 : 120
++  const requiredNominalSeconds = quick ? 0 : 60
++  const start = performance.now(), samples = []
++  let nominalSince = null, success = false
++  console.log(`[latency] Post-build cooldown: at least ${minimumSeconds}s, including ${requiredNominalSeconds}s continuously nominal; maximum 10 minutes.`)
++  while (true) {
++    const now = performance.now(), elapsedSeconds = (now - start) / 1000
++    const thermalState = powerMonitor.getCurrentThermalState()
++    samples.push({ elapsedSeconds, thermalState, onBattery: powerMonitor.isOnBatteryPower() })
++    nominalSince = thermalState === 'nominal' ? nominalSince ?? now : null
++    if (quick || (elapsedSeconds >= minimumSeconds && nominalSince !== null && now - nominalSince >= requiredNominalSeconds * 1000)) { success = true; break }
++    if (elapsedSeconds >= 600) break
++    await delay(1000)
++  }
++  await writeFile(join(process.env.PRISM_LATENCY_BENCHMARK_DIR, 'cooldown.json'), JSON.stringify({ success, minimumSeconds, requiredNominalSeconds, samples }, null, 2))
++  powerSaveBlocker.stop(blocker)
++  console.log(success ? '[latency] Cooldown complete.' : '[latency] Nominal thermal state was not sustained; measurement was not started.')
++  app.exit(success ? 0 : 1)
++}).catch(error => { console.error(error); app.exit(1) })
+diff --git a/scripts/benchmark/electron.config.mjs b/scripts/benchmark/electron.config.mjs
+new file mode 100644
+index 0000000..f737207
+--- /dev/null
++++ b/scripts/benchmark/electron.config.mjs
+@@ -0,0 +1,8 @@
++// The existing `npm run build` uses electron-vite's defaults: its auto-discovery
++// expects electron.vite.config.*, whereas this repo has electron-vite.config.ts.
++// Preserve those effective defaults; add only the benchmark compile-time flag.
++export default {
++  main: {},
++  preload: {},
++  renderer: { define: { __PRISM_LATENCY_BENCHMARK__: 'true' } },
++}
+diff --git a/scripts/benchmark/lifecycle.cjs b/scripts/benchmark/lifecycle.cjs
+new file mode 100644
+index 0000000..295ce93
+--- /dev/null
++++ b/scripts/benchmark/lifecycle.cjs
+@@ -0,0 +1,92 @@
++const { app, BrowserWindow } = require('electron')
++const { mkdirSync, writeFileSync } = require('node:fs')
++const { spawn } = require('node:child_process')
++const { once } = require('node:events')
++const { join, resolve } = require('node:path')
++const assert = require('node:assert/strict')
++
++const output = process.env.PRISM_LATENCY_BENCHMARK_DIR
++const settings = join(output, 'lifecycle-profile')
++mkdirSync(settings, { recursive: true })
++app.setPath('userData', settings)
++const fixture = join(output, 'lifecycle.html')
++writeFileSync(fixture, '<!doctype html><title>Prism capture lifecycle test</title>')
++const watchdog = setTimeout(() => { console.error('Capture lifecycle timed out'); app.exit(1) }, 30000)
++let window, player
++
++async function exercise() {
++  const api = window.nativeCaptureAPI.macosCapture
++  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
++  const check = (condition, label) => { if (!condition) throw new Error(label) }
++  api.stop()
++  let session = api.start(undefined, { left: 0, right: 0 })
++  // Allow several native batches to queue before subscribing.
++  await pause(620)
++  let calls = 0
++  api.subscribeReady(() => { calls++ })
++  await pause(80)
++  check(calls === 1, 'Ready must coalesce with pre-existing work')
++  const first = api.drain(32)
++  check(first.chunks.length === 32 && first.queueDepth > 0, 'Expected a backlog larger than 32')
++  await pause(40)
++  check(calls === 2, 'A bounded drain must rearm pending work')
++  const second = api.drain(32)
++  const samples = [...first.chunks, ...second.chunks]
++  let signal = false
++  for (const [i, c] of samples.entries()) {
++    check(i === 0 || samples[i - 1].sequence + 1 === c.sequence, 'Skipped or reordered chunk')
++    check(c.left.length && c.left.length === c.right.length, 'Invalid channel lengths')
++    let peak = 0
++    for (let f = 0; f < c.left.length; f++) {
++      check(c.left[f] === c.right[f], 'Duplicate routing changed sample values')
++      peak = Math.max(peak, Math.abs(c.left[f]))
++    }
++    check(peak === c.sourceChannelPeaks[0], 'Captured samples differ from source peak')
++    signal ||= peak > 0.00001
++  }
++  check(signal && !first.overwriteCount && !second.overwriteCount, 'Missing signal or queue overflow')
++  api.unsubscribeReady()
++  const oldCount = calls
++  api.stop()
++  const devices = api.listOutputDevices().filter(d => !d.id.startsWith('com.astra.prism.capture.'))
++  const other = devices.find(d => d.id !== session.deviceId)
++  if (other) {
++    try { api.start(other.id) } catch (error) { throw new Error('Switch to ' + other.label + ' failed: ' + error) }
++    api.stop()
++  }
++  let missingRejected = false
++  try { api.start('prism-benchmark-missing-output') } catch { missingRejected = true }
++  check(missingRejected, 'Disconnected source should fail')
++  session = api.start(session.deviceId)
++  let seen = 0
++  api.subscribeReady(() => { seen += api.drain(32).chunks.length })
++  await pause(120)
++  check(seen > 0 && calls === oldCount, 'Restart failed or old session received callbacks')
++  // Intentionally leave a live subscription for navigation / window teardown.
++  return { backlog: first.chunks.length + first.queueDepth, verifiedChunks: samples.length,
++    verifiedFrames: samples.reduce((total,c) => total + c.left.length, 0), source: session.deviceId,
++    distinctSwitch: other?.id ?? null, missingRejected, restartChunks: seen, staleCallbacks: calls - oldCount }
++}
++
++app.whenReady().then(async () => {
++  window = new BrowserWindow({ show: false, webPreferences: {
++    preload: resolve(__dirname, '../../out/preload/index.js'), contextIsolation: true, sandbox: false,
++    nodeIntegration: false, backgroundThrottling: false,
++  } })
++  player = spawn('/usr/bin/afplay', [join(output, 'stimulus.wav')])
++  let crash = null
++  window.webContents.on('render-process-gone', (_event, details) => { crash = details.reason })
++  await window.loadFile(fixture)
++  const first = await window.webContents.executeJavaScript('(' + exercise.toString() + ')()')
++  const loaded = once(window.webContents, 'did-finish-load')
++  window.webContents.reload()
++  await loaded
++  const second = await window.webContents.executeJavaScript('(' + exercise.toString() + ')()')
++  window.destroy()
++  assert.equal(crash, null)
++  writeFileSync(join(output, 'lifecycle.json'), JSON.stringify({ first, second, crash }, null, 2))
++  console.log('[polling] Lifecycle tests passed', first, second)
++  clearTimeout(watchdog)
++  player.kill()
++  app.exit(0)
++}).catch(error => { console.error(error); player?.kill(); app.exit(1) })
+diff --git a/scripts/benchmark/presentation.mjs b/scripts/benchmark/presentation.mjs
+new file mode 100644
+index 0000000..24d9e08
+--- /dev/null
++++ b/scripts/benchmark/presentation.mjs
+@@ -0,0 +1,101 @@
++// Chromium emits signed 64-bit display IDs as unquoted decimal integers.
++// Preserve their exact decimal tokens before JavaScript converts JSON numbers.
++export function parseTrace(source) {
++  return JSON.parse(source.replace(/("display_trace_id"\s*:\s*)(-?\d+)(?=\s*[,}])/g, '$1"$2"'))
++}
++
++function forkedDisplayIdentity(original, presented, ends, timestamp) {
++  const full = original.filter(r => r.args.frame_reporter.state === 'STATE_PRESENTED_ALL' &&
++    r.args.frame_reporter.frame_type !== 'FORKED' && ends.get(r) === timestamp)
++  if (full.length !== 1) return null
++  const origin = full[0].args.frame_reporter
++  if (typeof origin.display_trace_id !== 'string' || origin.layer_tree_host_id == null) return null
++  const forks = presented.filter(r => {
++    const info = r.args.frame_reporter
++    return info.frame_type === 'FORKED' && info.state === 'STATE_PRESENTED_PARTIAL' &&
++      info.layer_tree_host_id === origin.layer_tree_host_id && info.display_trace_id === origin.display_trace_id &&
++      ends.get(r) === timestamp
++  })
++  return forks.length === 1 ? origin.display_trace_id : null
++}
++
++/** Conservative association using frame IDs and enclosing RAF tasks, never nearest timestamps. */
++export function linkPresentation(events, raw, clock) {
++  const key = e => `${e.pid}:${e.tid}:${e.id2?.local ?? e.id2?.global ?? e.id}`
++  const intervals = [], stacks = new Map(), presentations = new Map(), reporters = new Map(), marks = new Map()
++  const reporterStarts = new Map(), reporterEnds = new Map()
++  const append = (map, id, value) => map.set(id, [...(map.get(id) ?? []), value])
++  const rafTasks = events.filter(e => e.name === 'FireAnimationFrame' && e.ph === 'X' && e.dur > 0)
++  for (const e of [...events].sort((a, b) => a.ts - b.ts)) {
++    if (e.name === 'AnimationFrame') {
++      if (e.ph === 'b') append(stacks, key(e), e)
++      if (e.ph === 'e') {
++        const start = stacks.get(key(e))?.pop()
++        if (start?.args?.id) intervals.push({ start, end: e })
++      }
++    }
++    if (e.name === 'AnimationFrame::Presentation') append(presentations, `${e.pid}:${e.args?.id}`, e)
++    if (e.name === 'PipelineReporter' && e.ph === 'b') {
++      append(reporterStarts, key(e), e)
++      const info = e.args?.frame_reporter
++      if (info) append(reporters, `${e.pid}:${info.frame_source}:${info.frame_sequence}`, e)
++    }
++    if (e.name === 'PipelineReporter' && e.ph === 'e') {
++      const start = reporterStarts.get(key(e))?.pop()
++      if (start) reporterEnds.set(start, e.ts)
++    }
++    const match = /^prism\.frame\.(\d+)\.([a-z]+)\.(start|end)$/.exec(e.name ?? '')
++    if (match) append(marks, `${match[1]}:${match[2]}:${match[3]}`, e)
++  }
++  const frameLinks = [], rejected = []
++  for (const frame of raw.frames) {
++    const id = frame[0], scope = raw.scopes[frame[1]]
++    if (!frame[4]) continue
++    const starts = marks.get(`${id}:${scope}:start`) ?? [], ends = marks.get(`${id}:${scope}:end`) ?? []
++    const fail = reason => rejected.push({ frame: id, scope, reason })
++    if (starts.length !== 1 || ends.length !== 1) { fail('missing or duplicate scope markers'); continue }
++    const start = starts[0], end = ends[0]
++    const startCall = start.args?.data?.callTime, endCall = end.args?.data?.callTime
++    const endPerformance = end.args?.data?.startTime
++    if (![startCall, endCall, endPerformance].every(Number.isFinite) || start.pid !== end.pid || start.tid !== end.tid) { fail('invalid marker clock/thread'); continue }
++    const parents = intervals.filter(x => x.start.pid === start.pid && x.start.tid === start.tid && x.start.ts <= startCall && x.end.ts >= endCall)
++    const tasks = rafTasks.filter(x => x.pid === start.pid && x.tid === start.tid && x.ts <= startCall && x.ts + x.dur >= endCall)
++    if (parents.length !== 1 || tasks.length !== 1) { fail('ambiguous enclosing animation frame or RAF task'); continue }
++    const parent = parents[0].start, beginId = parent.args?.animation_frame_timing_info?.begin_frame_id
++    const present = presentations.get(`${parent.pid}:${parent.args.id}`) ?? []
++    const pipeline = reporters.get(`${parent.pid}:${beginId?.source_id}:${beginId?.sequence_number}`) ?? []
++    if (present.length !== 1) { fail('missing or ambiguous presentation'); continue }
++    const p = present[0], presentId = p.args?.begin_frame_id
++    if (!beginId || beginId.source_id !== presentId?.source_id ||
++        p.ts < endCall || endPerformance + clock.timerQuantumMs < frame[3]) {
++      fail('frame identity or time ordering mismatch'); continue
++    }
++    const direct = beginId.sequence_number === presentId.sequence_number && pipeline.length === 1 &&
++      pipeline[0].args.frame_reporter.state === 'STATE_PRESENTED_ALL'
++    let displayId = null
++    if (!direct) {
++      const presented = reporters.get(`${parent.pid}:${presentId.source_id}:${presentId.sequence_number}`) ?? []
++      displayId = forkedDisplayIdentity(pipeline, presented, reporterEnds, p.ts)
++      if (!displayId) { fail('incomplete or ambiguous display-frame identity'); continue }
++    }
++    const rendererPresentationMs = endPerformance + (p.ts - endCall) / 1000
++    frameLinks.push({ frame: id, scope, displayId, association: direct ? 'direct' : 'forked', rendererPid: parent.pid, animationId: parent.args.id,
++      beginFrameSource: beginId.source_id, beginFrameSequence: beginId.sequence_number,
++      presentationTraceUs: p.ts, markerCallTraceUs: endCall, markerPerformanceMs: endPerformance,
++      rendererPresentationMs, drawToPresentationEstimateMs: rendererPresentationMs - frame[3] })
++  }
++  const byFrame = new Map(frameLinks.map(link => [link.frame, link]))
++  const samples = []
++  for (const r of raw.records) {
++    const link = byFrame.get(r[3])
++    if (!link || r[8] !== 1 || !Number.isFinite(r[4])) continue
++    const latencyMs = link.rendererPresentationMs - (r[4] + clock.offset)
++    if (latencyMs >= 0) samples.push({ session: r[0], sequence: r[1], frame: r[3], scope: link.scope, latencyMs })
++  }
++  return { available: samples.length > 0, source: 'Chromium AnimationFrame::Presentation; macOS presentation feedback is an estimate',
++    caveat: 'Separate tracing workload. Software clock bounds do not bound OS presentation-estimation error or physical pixel response.',
++    matchedFrames: frameLinks.length, rejectedFrames: rejected.length, matchedChunkScopeRecords: samples.length,
++    successfulChunkScopeRecords: raw.records.filter(r => r[8] === 1).length,
++    softwareTimingUncertaintyMs: clock.uncertaintyMs + clock.timerQuantumMs,
++    frameLinks, rejected, samples }
++}
+diff --git a/scripts/benchmark/report.mjs b/scripts/benchmark/report.mjs
+new file mode 100644
+index 0000000..17a6b40
+--- /dev/null
++++ b/scripts/benchmark/report.mjs
+@@ -0,0 +1,127 @@
++import { build } from 'esbuild'
++import { readdir, readFile, writeFile } from 'node:fs/promises'
++import { resolve, join } from 'node:path'
++import { pathToFileURL } from 'node:url'
++import { linkPresentation, parseTrace } from './presentation.mjs'
++
++function processTotals(raw, problems) {
++  const identity = p => p.pid + '/' + p.created
++  const before = new Map(raw.before.map(p => [identity(p), p.cpuSeconds]))
++  if (raw.after.length !== before.size || raw.after.some(p => !before.has(identity(p)))) {
++    problems.push('Process identities changed during CPU sampling')
++    return null
++  }
++  let cpuSeconds = 0, wakeups = 0
++  for (const p of raw.after) {
++    const delta = p.cpuSeconds - before.get(identity(p))
++    if (!Number.isFinite(delta) || delta < 0 || !Number.isFinite(p.idleWakeupsPerSecond)) {
++      problems.push('Invalid process counter')
++      return null
++    }
++    cpuSeconds += delta
++    wakeups += p.idleWakeupsPerSecond
++  }
++  return { cpuMsPerSecond: cpuSeconds * 1e6 / raw.cpuElapsedMs, idleWakeupsPerSecond: wakeups }
++}
++
++function callbackTiming(raw) {
++  if (!raw.callbackStart) return null
++  const bins = raw.callbackEnd.slice(0, 513).map((n, i) => n - raw.callbackStart[i])
++  const count = bins.reduce((a, b) => a + b, 0)
++  const upperUs = q => {
++    if (!count) return null
++    let sum = 0
++    for (let i = 0; i < bins.length - 1; i++) {
++      sum += bins[i]
++      if (sum >= Math.ceil(count * q)) return i + 1
++    }
++    return null // final open-ended bin
++  }
++  return {
++    count, p50UpperUs: upperUs(0.5), p95UpperUs: upperUs(0.95), p99UpperUs: upperUs(0.99),
++    atLeast512Us: bins[512], overBlockPeriod: raw.callbackEnd[513] - raw.callbackStart[513],
++    coreAudioOverloads: raw.callbackEnd[515] && raw.callbackStart[515] ? raw.callbackEnd[514] - raw.callbackStart[514] : null,
++  }
++}
++
++export async function generateReport(directory) {
++  const output = resolve(directory)
++  const bundled = join(output, 'analysis.mjs')
++  await build({ entryPoints: [resolve(import.meta.dirname, '../../src/renderer/benchmark/analyze.ts')], outfile: bundled,
++    bundle: true, platform: 'node', format: 'esm', define: { __PRISM_LATENCY_BENCHMARK__: 'false' } })
++  const { analyzeMeasurement, statistics } = await import(pathToFileURL(bundled).href)
++  const read = async name => JSON.parse(await readFile(join(output, name), 'utf8'))
++  const names = (await readdir(output)).filter(name => /^(control|probe|trace|paired)-.*\.json$/.test(name) && !name.endsWith('.trace.json'))
++  const runs = []
++  for (const name of names.sort()) {
++    const raw = await read(name)
++    const analysis = analyzeMeasurement(raw)
++    const { problems, scopes, clock } = analysis
++    const seconds = analysis.durationMs / 1000
++    const counts = raw.counters
++    const zeroChunks = raw.chunks.filter(c => c[5] === 0).length
++    if (raw.work === 'silence' && zeroChunks !== raw.chunks.length) problems.push('Digital silence contained nonzero input')
++    if (raw.work === 'restore' && raw.hiddenDuring === true && !raw.hiddenEvents) problems.push('No visibility transition recorded')
++    const jitter = raw.chunks.slice(1).map((c, i) => Math.abs((c[3] - raw.chunks[i][3]) - (c[2] - raw.chunks[i][2])))
++    let presentation = null
++    let hiddenFramesExcluded = 0
++    if (raw.mode === 'trace') {
++      const trace = parseTrace(await readFile(join(output, raw.id + '.trace.json'), 'utf8'))
++      // A hidden NSWindow has no visible presentation endpoint. Chromium can
++      // still render it when background throttling is disabled. Use the actual
++      // hide/show command boundaries and discard frames spanning a transition.
++      const visibleFrames = raw.work === 'restore'
++        ? raw.frames.filter(f => f[3] <= raw.interruptedAt || f[2] >= raw.transitionAt)
++        : raw.frames
++      hiddenFramesExcluded = raw.frames.length - visibleFrames.length
++      const visibleIds = new Set(visibleFrames.map(f => f[0]))
++      const visible = { ...raw, frames: visibleFrames, records: raw.records.filter(r => visibleIds.has(r[3])) }
++      presentation = linkPresentation(trace.traceEvents, visible, clock)
++    }
++    let firstFresh = null
++    if (raw.transitionAt != null) {
++      const isResume = raw.work === 'resume'
++      // Only classify a resume after the captured signal actually went quiet.
++      const midpoint = (raw.interruptedAt + raw.transitionAt) / 2
++      const stopped = raw.chunks.filter(c => c[2] + clock.offset >= midpoint && c[2] + clock.offset < raw.transitionAt)
++      if (isResume && stopped.some(c => c[5] > 0.00001)) problems.push('Unrelated audio during playback stop')
++      firstFresh = raw.chunks.find(c => c[2] + clock.offset >= raw.transitionAt && (!isResume || c[5] > 0.00001))
++      if (!firstFresh) problems.push('Missing first fresh chunk following transition')
++    }
++    const summary = {
++      id: raw.id, work: raw.work, variant: raw.variant ?? 'poll', repeat: raw.repeat, target: raw.target,
++      mode: raw.mode, durationSeconds: seconds, processes: processTotals(raw, problems),
++      thermal: raw.environment.thermalStates, battery: raw.environment.batteryObserved,
++      pollsPerSecond: counts.polls / seconds, emptyPerSecond: counts.emptyPolls / seconds,
++      emptyDrainWallMsPerSecond: counts.emptyDrainMs / seconds, shadowPerSecond: raw.shadowCalls / seconds,
++      chunks: raw.chunks.length, zeroChunks, framesCaptured: raw.chunks.reduce((sum,c) => sum + c[4], 0),
++      counters: counts, routerOverwrites: raw.routerEnd.totalOverwriteCount - raw.routerStart.totalOverwriteCount,
++      callback: callbackTiming(raw), deliveryJitterMs: statistics(jitter), hiddenDuring: raw.hiddenDuring,
++      softwareUncertaintyMs: analysis.latencyUncertaintyMs, problems,
++      presentation: presentation && { matched: presentation.matchedChunkScopeRecords,
++        eligible: presentation.successfulChunkScopeRecords, hiddenFramesExcluded,
++        directFrames: presentation.frameLinks.filter(f => f.association === 'direct').length,
++        forkedFrames: presentation.frameLinks.filter(f => f.association === 'forked').length, rejectedFrames: presentation.rejectedFrames,
++        reasons: [...new Set(presentation.rejected.map(r => r.reason))] },
++      scopes: scopes.map(s => {
++        const index = raw.scopes.indexOf(s.scope)
++        const row = firstFresh && raw.records.find(r => r[0] === firstFresh[0] && r[1] === firstFresh[1] && r[2] === index && r[8] === 1)
++        const samples = presentation?.samples.filter(r => r.scope === s.scope)
++        const presented = row && samples?.find(r => r.sequence === row[1] && r.frame === row[3])
++        return { scope: s.scope, fps: s.observedFps, frameIntervalMs: s.frameIntervalMs,
++          captureToReceiptMs: s.captureToReceiptMs, captureToDrawMs: s.latencyMs, unresolvedReceipt: s.unresolvedDelivery,
++          captureToPresentationMs: samples ? statistics(samples.map(r => r.latencyMs)) : null,
++          firstFreshCaptureToDrawMs: row ? row[7] - (row[4] + clock.offset) : null,
++          firstFreshCaptureToPresentationMs: presented?.latencyMs ?? null,
++          firstFreshCommandToDrawMs: row ? row[7] - raw.transitionAt : null,
++          invalid: s.invalid, skipped: s.skippedChunks, duplicate: s.duplicate,
++          unconsumed: s.unconsumedAtStop, queuedAtStop: s.pendingAtStop,
++        }
++      })
++    }
++    runs.push(summary)
++  }
++  await writeFile(join(output, 'polling-summary.json'), JSON.stringify(runs, null, 2))
++  return runs
++}
++if (resolve(process.argv[1]) === import.meta.filename) await generateReport(process.argv[2])
+diff --git a/scripts/benchmark/run.mjs b/scripts/benchmark/run.mjs
+new file mode 100644
+index 0000000..42cbad7
+--- /dev/null
++++ b/scripts/benchmark/run.mjs
+@@ -0,0 +1,104 @@
++import { spawn, execFileSync } from 'node:child_process'
++import { mkdir, readFile, writeFile, open } from 'node:fs/promises'
++import { resolve, join } from 'node:path'
++import { createHash } from 'node:crypto'
++import { createRequire } from 'node:module'
++
++
++const root = resolve(import.meta.dirname, '../..')
++const args = process.argv.slice(2)
++const quick = args.includes('--quick')
++const repeatArg = args.indexOf('--repeat-pairs')
++const repeatPairs = repeatArg === -1 ? '' : (args[repeatArg + 1] ?? '')
++if (repeatArg !== -1 && (!args.includes('--paired') || !repeatPairs.split(',').every(
++  cell => /^(probe|trace)-(60|display-sync)-(active|silence|resume|contention|restore)-[1-3]$/.test(cell)
++))) throw new Error('--repeat-pairs requires --paired and comma-separated mode-target-workload-repeat IDs')
++const outputIndex = args.indexOf('--output')
++if (outputIndex >= 0 && !args[outputIndex + 1]) throw new Error('--output requires a directory')
++const output = resolve(outputIndex >= 0 ? args[outputIndex + 1] : join(root, 'benchmark-results', new Date().toISOString().replaceAll(':', '-')))
++if (process.platform !== 'darwin') throw new Error('This first benchmark supports native macOS system capture only')
++const run = (command, argv, options = {}) => new Promise((resolveRun, reject) => {
++  const child = spawn(command, argv, { cwd: root, stdio: 'inherit', ...options })
++  child.on('error', reject)
++  child.on('exit', (code, signal) => code === 0 ? resolveRun() : reject(new Error(`${command} exited ${code ?? signal}`)))
++})
++await mkdir(output, { recursive: true })
++// Refuse accidental overwrite of a previous experiment.
++await writeFile(join(output, 'run.lock'), `${process.pid}\n`, { flag: 'wx' })
++await mkdir(join(output, 'user-data'), { recursive: true })
++const git = (...argv) => execFileSync('git', argv, { cwd: root, encoding: 'utf8' })
++const baseCommit = git('rev-parse', 'HEAD').trim()
++const measurementCommit = git('rev-parse', 'HEAD').trim()
++let patch = git('diff', '--binary', baseCommit)
++const untracked = git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)
++for (const file of untracked) {
++  try { patch += git('diff', '--no-index', '--binary', '--', '/dev/null', file) }
++  catch (error) { if (error.status !== 1) throw error; patch += error.stdout }
++}
++await writeFile(join(output, 'benchmark.patch'), patch)
++const files = [...new Set([...git('ls-files', '-z').split('\0').filter(Boolean), ...untracked])]
++const hashes = {}
++for (const file of files) {
++  try { hashes[file] = createHash('sha256').update(await readFile(join(root, file))).digest('hex') }
++  catch (error) { if (error.code !== 'ENOENT') throw error; hashes[file] = null }
++}
++const env = { ...process.env, PRISM_LATENCY_BENCHMARK: '1', PRISM_POLL_SMOKE: args.includes('--smoke') ? '1' : '0',
++  PRISM_POLL_PAIRED: args.includes('--paired') ? '1' : '0', PRISM_POLL_REPEAT_PAIRS: repeatPairs, PRISM_LATENCY_BENCHMARK_DIR: output,
++  PRISM_BENCH_DURATION: quick ? '3' : args.includes('--paired') ? '12' : '20', PRISM_BENCH_WARMUP: quick ? '1' : args.includes('--paired') ? '3' : '4', PRISM_BENCH_REPEATS: quick ? '1' : '3' }
++delete env.ELECTRON_RUN_AS_NODE
++delete env.ELECTRON_RENDERER_URL
++await writeFile(join(output, 'source-manifest.json'), JSON.stringify({
++  baseCommit, measurementCommit, branch: git('branch', '--show-current').trim(), version: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
++  patchSha256: createHash('sha256').update(patch).digest('hex'), files: hashes,
++  quick, createdAt: new Date().toISOString(), command: process.argv, nodeVersion: process.version,
++}, null, 2))
++
++// A file-backed external player keeps synthesis work off Prism's rendering thread.
++const sampleRate = 48000, seconds = Number(env.PRISM_BENCH_DURATION) + Number(env.PRISM_BENCH_WARMUP) + 15
++const totalFrames = Math.ceil(sampleRate * seconds), dataSize = totalFrames * 4
++const header = Buffer.alloc(44)
++header.write('RIFF'); header.writeUInt32LE(36 + dataSize, 4); header.write('WAVEfmt ', 8)
++header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(2, 22)
++header.writeUInt32LE(sampleRate, 24); header.writeUInt32LE(sampleRate * 4, 28)
++header.writeUInt16LE(4, 32); header.writeUInt16LE(16, 34); header.write('data', 36); header.writeUInt32LE(dataSize, 40)
++const wav = await open(join(output, 'stimulus.wav'), 'w')
++await wav.write(header)
++const block = Buffer.alloc(sampleRate * 4)
++let phaseL = 0, phaseR = 0
++for (let first = 0; first < totalFrames; first += sampleRate) {
++  const frames = Math.min(sampleRate, totalFrames - first)
++  for (let i = 0; i < frames; i++) {
++    const t = (first + i) / sampleRate
++    const step = Math.floor(t / 0.73) % 4
++    phaseL += 2 * Math.PI * [220, 440, 880, 330][step] / sampleRate
++    phaseR += 2 * Math.PI * [330, 550, 660, 440][step] / sampleRate
++    const amplitude = 0.025 * (0.7 + 0.3 * Math.sin(2 * Math.PI * 1.37 * t))
++    block.writeInt16LE(Math.round(32767 * amplitude * Math.sin(phaseL)), i * 4)
++    block.writeInt16LE(Math.round(32767 * amplitude * Math.sin(phaseR)), i * 4 + 2)
++  }
++  await wav.write(block.subarray(0, frames * 4))
++}
++await wav.close()
++const silent = Buffer.alloc(44 + dataSize)
++header.copy(silent)
++await writeFile(join(output, 'silence.wav'), silent)
++await writeFile(join(output, 'stimulus.json'), JSON.stringify({ sampleRate, channels: 2, format: 'PCM16', seconds,
++  peakAmplitude: 0.025, amplitudeModulationHz: 1.37, frequencyStepSeconds: 0.73,
++  leftHz: [220, 440, 880, 330], rightHz: [330, 550, 660, 440],
++  sha256: createHash('sha256').update(await readFile(join(output, 'stimulus.wav'))).digest('hex'),
++}, null, 2))
++await run(process.execPath, [join(root, 'node_modules/electron-vite/bin/electron-vite.js'), 'build', '--config', 'scripts/benchmark/electron.config.mjs'], { env })
++await run(process.execPath, ['scripts/build/writeAppBuildMetadata.cjs'], { env })
++const require = createRequire(import.meta.url)
++const electron = require('electron')
++if (!args.includes('--reuse-addon')) await run('npm', ['run', 'rebuild:native'], { env })
++const nativePath = join(root, 'native/build/Release/visualizer_dsp.node')
++await run(electron, [join(root, 'scripts/benchmark/check-native.cjs'), nativePath], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
++await writeFile(join(output, 'native-build.json'), JSON.stringify({ path: nativePath,
++  sha256: createHash('sha256').update(await readFile(nativePath)).digest('hex'),
++  electronVersion: require('electron/package.json').version, rebuiltFromSource: !args.includes('--reuse-addon'),
++}, null, 2))
++console.log(`Benchmark artifacts: ${output}\n${quick ? 'Diagnostic quick run; not suitable for published claims.' : 'Keep the rack visible while the suite runs. A quiet test tone will play.'}`)
++if (args.includes('--paired')) await run(electron, [join(root, 'scripts/benchmark/lifecycle.cjs')], { env })
++await run(electron, [join(root, 'scripts/benchmark/cooldown.cjs')], { env })
++await run(electron, [root], { env })
+diff --git a/scripts/benchmark/test.mjs b/scripts/benchmark/test.mjs
+new file mode 100644
+index 0000000..e94bad0
+--- /dev/null
++++ b/scripts/benchmark/test.mjs
+@@ -0,0 +1,24 @@
++import { build } from 'esbuild'
++import { mkdtemp, rm } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join, resolve } from 'node:path'
++import { spawn } from 'node:child_process'
++const directory = await mkdtemp(join(tmpdir(), 'prism-latency-tests-'))
++try {
++  for (const [name, enabled] of [['latency-benchmark', false], ['latency-benchmark-integration', true]]) {
++  const file = join(directory, name + '.mjs')
++  await build({ entryPoints: [resolve(import.meta.dirname, `../../test/${name}.test.ts`)], outfile: file,
++    bundle: true, platform: 'node', format: 'esm', define: { __PRISM_LATENCY_BENCHMARK__: String(enabled) } })
++  process.exitCode = await new Promise((resolveRun, reject) => {
++    const child = spawn(process.execPath, ['--test', file], { stdio: 'inherit' })
++    child.on('error', reject); child.on('exit', code => resolveRun(code ?? 1))
++  })
++  if (process.exitCode) break
++  }
++  if (!process.exitCode) {
++    process.exitCode = await new Promise((resolveRun, reject) => {
++      const child = spawn(process.execPath, ['--test', resolve(import.meta.dirname, '../../test/presentation-benchmark.test.mjs')], { stdio: 'inherit' })
++      child.on('error', reject); child.on('exit', code => resolveRun(code ?? 1))
++    })
++  }
++} finally { await rm(directory, { recursive: true, force: true }) }
+diff --git a/src/main/benchmarkEnvironment.ts b/src/main/benchmarkEnvironment.ts
+new file mode 100644
+index 0000000..be55c80
+--- /dev/null
++++ b/src/main/benchmarkEnvironment.ts
+@@ -0,0 +1,52 @@
++import { powerMonitor } from 'electron'
++
++/** Main-process-only observer. No per-frame polling, logging, or file writes. */
++export function recordBenchmarkEnvironment() {
++  const states = ['unknown', 'nominal', 'fair', 'serious', 'critical']
++  const columns = ['mainMonotonicMs', 'unixMs', 'thermalState', 'onBattery', 'cpuSpeedLimitPercent', 'reason']
++  const reasons = ['sample', 'thermal-change', 'speed-limit-change', 'power-change', 'boundary']
++  const width = columns.length
++  const data = new Float64Array(8192 * width)
++  let count = 0, overflow = 0, speedLimit = Number.NaN
++  const sample = (reason = 0) => {
++    if (count >= data.length / width) { overflow++; return }
++    const offset = count++ * width
++    data[offset] = performance.now()
++    data[offset + 1] = Date.now()
++    data[offset + 2] = states.indexOf(powerMonitor.getCurrentThermalState())
++    data[offset + 3] = Number(powerMonitor.isOnBatteryPower())
++    data[offset + 4] = speedLimit
++    data[offset + 5] = reason
++  }
++  const thermal = () => sample(1)
++  const speed = ({ limit }: { limit: number }) => { speedLimit = limit; sample(2) }
++  const power = () => sample(3)
++  powerMonitor.on('thermal-state-change', thermal)
++  powerMonitor.on('speed-limit-change', speed)
++  powerMonitor.on('on-ac', power)
++  powerMonitor.on('on-battery', power)
++  const timer = setInterval(sample, 1000)
++  sample()
++  const exportSince = (first = 0) => {
++    const samples = Array.from({ length: count - first }, (_, i) => Array.from(data.subarray((first + i) * width, (first + i + 1) * width)))
++    const limits = samples.map(row => row[4]).filter(Number.isFinite)
++    return { columns, states, reasons, samples, overflow,
++      thermalStates: [...new Set(samples.map(row => states[row[2]] ?? 'unknown'))],
++      batteryObserved: samples.some(row => row[3] === 1),
++      minimumReportedCpuSpeedLimitPercent: limits.length ? Math.min(...limits) : null,
++      note: '1 Hz snapshots plus OS notifications; CPU speed limit is unknown until a notification arrives. Nominal thermal state does not prove an absence of all clock-frequency changes. No temperature or causal latency correction is inferred.' }
++  }
++  return {
++    mark: () => { const first = count; sample(4); return first },
++    finishRun: (first: number) => { sample(4); return exportSince(first) },
++    stop: () => {
++      clearInterval(timer)
++      powerMonitor.removeListener('thermal-state-change', thermal)
++      powerMonitor.removeListener('speed-limit-change', speed)
++      powerMonitor.removeListener('on-ac', power)
++      powerMonitor.removeListener('on-battery', power)
++      sample(4)
++      return exportSince()
++    },
++  }
++}
+diff --git a/src/main/latencyBenchmark.ts b/src/main/latencyBenchmark.ts
+new file mode 100644
+index 0000000..0d04b4d
+--- /dev/null
++++ b/src/main/latencyBenchmark.ts
+@@ -0,0 +1,145 @@
++import { app, contentTracing, powerSaveBlocker, screen, type BrowserWindow } from 'electron'
++import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
++import { writeFile } from 'node:fs/promises'
++import { join, resolve } from 'node:path'
++import os from 'node:os'
++import { setTimeout as delay } from 'node:timers/promises'
++import { recordBenchmarkEnvironment } from './benchmarkEnvironment'
++
++/** Runs only with the explicit benchmark environment, in an isolated userData directory. */
++export async function runLatencyBenchmark(window: BrowserWindow): Promise<void> {
++  const directory = process.env.PRISM_LATENCY_BENCHMARK_DIR
++  if (!directory || process.platform !== 'darwin') throw new Error('Benchmark requires macOS and an output directory')
++  const output = resolve(directory)
++  const duration = Number(process.env.PRISM_BENCH_DURATION ?? 60)
++  const warmup = Number(process.env.PRISM_BENCH_WARMUP ?? 10)
++  const repeats = Number(process.env.PRISM_BENCH_REPEATS ?? 3)
++  if (![duration, warmup, repeats].every(n => Number.isFinite(n) && n > 0) || repeats > 10 || duration > 120) throw new Error('Invalid benchmark durations')
++  const invoke = async (method: string, ...args: unknown[]) => window.webContents.executeJavaScript(
++    `window.prismLatencyBenchmark.${method}(...${JSON.stringify(args)})`,
++  )
++  let player: ChildProcess | null = null
++  let tracing = false
++  const sleepBlocker = powerSaveBlocker.start('prevent-display-sleep')
++  const environment = recordBenchmarkEnvironment()
++  const stopPlayer = () => { player?.kill('SIGTERM'); player = null }
++  const assertWindow = () => {
++    if (window.isDestroyed() || window.isMinimized() || !window.isVisible()) throw new Error('Benchmark window was closed, minimized, or hidden')
++  }
++  try {
++    for (let i = 0; i < 100; i++) {
++      if (await window.webContents.executeJavaScript('Boolean(window.prismLatencyBenchmark)')) break
++      if (i === 99) throw new Error('Benchmark renderer interface unavailable; rebuild with PRISM_LATENCY_BENCHMARK=1')
++      await delay(100)
++    }
++    window.setBounds({ width: 1200, height: 360 })
++    window.center(); window.show(); window.focus()
++    const display = screen.getDisplayMatching(window.getBounds())
++    await writeFile(join(output, 'machine.json'), JSON.stringify({
++      platform: process.platform, arch: process.arch, os: os.release(), systemVersion: process.getSystemVersion(),
++      model: execFileSync('/usr/sbin/sysctl', ['-n', 'hw.model'], { encoding: 'utf8' }).trim(),
++      cpu: os.cpus()[0]?.model, memoryBytes: os.totalmem(), versions: process.versions,
++      display, bounds: window.getBounds(), durationSeconds: duration, warmupSeconds: warmup, repeats,
++      audioPlayer: '/usr/bin/afplay', signalFile: 'stimulus.wav',
++      powerSettings: execFileSync('/usr/bin/pmset', ['-g', 'custom'], { encoding: 'utf8' }),
++    }, null, 2))
++    const scopes = ['spectrum', 'oscilloscope', 'vectorscope', 'vumeter']
++    const smoke = process.env.PRISM_POLL_SMOKE === '1'
++    const paired = process.env.PRISM_POLL_PAIRED === '1'
++    const selectedPairs = new Set((process.env.PRISM_POLL_REPEAT_PAIRS ?? '').split(',').filter(Boolean))
++    const workloads = smoke ? ['active'] : ['active', 'silence', 'resume', 'contention', 'restore']
++    const play = (silent: boolean) => {
++      player = spawn('/usr/bin/afplay', [join(output, silent ? 'silence.wav' : 'stimulus.wav')], { stdio: 'ignore' })
++      player.on('error', error => console.error('Audio player:', error))
++      return player
++    }
++    const metrics = () => app.getAppMetrics().map(p => ({
++      pid: p.pid, created: p.creationTime, type: p.type, cpuSeconds: p.cpu.cumulativeCPUUsage,
++      idleWakeupsPerSecond: p.cpu.idleWakeupsPerSecond,
++    }))
++    let run = 0
++    for (const mode of (smoke || paired ? ['probe', 'trace'] : ['control', 'probe', 'trace'])) {
++      const rounds = mode === 'trace' && !paired ? 1 : mode === 'control' ? 4 : repeats
++      for (let repeat = 1; repeat <= rounds; repeat++) {
++        const targets = smoke ? ['display-sync'] : repeat % 2 ? ['display-sync', 60] : [60, 'display-sync']
++        for (const target of targets) {
++          await invoke('configure', scopes, target)
++          const tests = mode === 'control'
++            ? (repeat % 2 ? ['frames', 'shadow'] : ['shadow', 'frames'])
++            : (repeat % 2 ? workloads : [...workloads].reverse())
++          for (const work of tests) {
++            if (selectedPairs.size && !selectedPairs.has([mode, target, work, repeat].join('-'))) continue
++            const variants = !paired ? ['poll'] : repeat % 2 ? ['poll', 'notify'] : ['notify', 'poll']
++            for (const variant of variants) {
++              if (paired) await invoke('transport', variant)
++              await invoke('control', mode === 'control' ? work : 'poll', 8)
++              const id = [...(paired ? ['paired', variant] : []), mode, target, work, repeat].join('-')
++              const seconds = mode === 'trace' ? Math.min(paired ? 4 : 5, duration) : duration
++              await invoke('contend', work === 'contention')
++              play(work === 'silence')
++              await delay(warmup * 1000)
++              assertWindow()
++              if (mode === 'trace') {
++                await contentTracing.startRecording({ included_categories: ['blink.user_timing', 'devtools.timeline', 'cc', 'viz', 'gpu', 'toplevel', 'benchmark'] })
++                tracing = true
++              }
++              const envStart = environment.mark()
++              const startMetadata = await invoke('start', mode === 'control' ? 'baseline' : mode)
++              const before = metrics()
++              const cpuStart = performance.now()
++              let interruptedAt: number | null = null
++              let hiddenDuring: boolean | null = null
++              let transitionAt: number | null = null
++              if (work === 'resume' || work === 'restore') {
++                const segment = Math.floor(seconds * 1000 / 3)
++                await delay(segment)
++                interruptedAt = await window.webContents.executeJavaScript('performance.now()')
++                if (work === 'resume') stopPlayer()
++                else window.hide()
++                await delay(segment)
++                hiddenDuring = await window.webContents.executeJavaScript('document.hidden')
++                transitionAt = await window.webContents.executeJavaScript('performance.now()')
++                if (work === 'resume') play(false)
++                else { window.show(); window.focus() }
++                await delay(seconds * 1000 - 2 * segment)
++              } else await delay(seconds * 1000)
++              const after = metrics()
++              const cpuElapsedMs = performance.now() - cpuStart
++              assertWindow()
++              const finishedPlayer = player as ChildProcess | null
++              if (!finishedPlayer || finishedPlayer.exitCode !== null || finishedPlayer.signalCode !== null) throw new Error('Stimulus ended early')
++              const result = await invoke('stop')
++              if (mode !== 'control' && !result.chunks.length) throw new Error(id + ' delivered no capture chunks')
++              if (tracing) {
++                await delay(100)
++                await contentTracing.stopRecording(join(output, id + '.trace.json'))
++                tracing = false
++              }
++              stopPlayer()
++              await invoke('contend', false)
++              await writeFile(join(output, id + '.json'), JSON.stringify({
++                id, variant, target, work, repeat, startMetadata, environment: environment.finishRun(envStart),
++                before, after, cpuElapsedMs, interruptedAt, transitionAt, hiddenDuring, ...result,
++              }))
++              run++
++              console.log('[polling]', id, result.counters, 'chunks', result.chunks.length)
++            }
++          }
++        }
++      }
++    }
++    await writeFile(join(output, 'thermal.json'), JSON.stringify(environment.stop()))
++    await writeFile(join(output, 'complete.json'), JSON.stringify({ completedAt: new Date().toISOString(), runs: run }))
++    console.log(`[latency] Complete: ${output}`)
++    app.exit(0)
++  } catch (error) {
++    stopPlayer()
++    await writeFile(join(output, 'thermal.json'), JSON.stringify(environment.stop()))
++    if (tracing) await contentTracing.stopRecording(join(output, 'interrupted-trace.json')).catch(() => {})
++    await writeFile(join(output, 'failure.json'), JSON.stringify({ error: String(error), at: new Date().toISOString() }, null, 2))
++    console.error('[latency]', error)
++    app.exit(1)
++  } finally {
++    if (powerSaveBlocker.isStarted(sleepBlocker)) powerSaveBlocker.stop(sleepBlocker)
++  }
++}
+diff --git a/src/renderer/benchmark/analyze.ts b/src/renderer/benchmark/analyze.ts
+new file mode 100644
+index 0000000..453e4c8
+--- /dev/null
++++ b/src/renderer/benchmark/analyze.ts
+@@ -0,0 +1,72 @@
++import { clockBounds, percentile, type ClockSample, type LatencyProbe } from './latencyProbe'
++import type { AudioRouterDiagnostics } from '../audio/AudioRouter'
++
++export type RawMeasurement = ReturnType<LatencyProbe['export']> & {
++  clockStart: ClockSample[]; clockEnd: ClockSample[]
++  timerQuantumMs?: number
++  routerStart: AudioRouterDiagnostics; routerEnd: AudioRouterDiagnostics
++  work?: string
++  hiddenEvents: number
++  startMetadata?: unknown
++  metadata: { hidden: boolean; visibleScopes: string[]; capture: { activeBackendKind: string | null; isCapturing: boolean } }
++}
++export function statistics(values: number[]) {
++  return { count: values.length, median: percentile(values, 0.5), p95: percentile(values, 0.95), p99: percentile(values, 0.99), max: percentile(values, 1) }
++}
++
++export function analyzeMeasurement(raw: RawMeasurement) {
++  const timerQuantumMs = raw.timerQuantumMs ?? 0
++  const clock = { ...clockBounds(raw.clockStart, raw.clockEnd, timerQuantumMs), timerQuantumMs }
++  const latencyUncertaintyMs = clock.uncertaintyMs + timerQuantumMs
++  const problems: string[] = []
++  if (raw.startMetadata && JSON.stringify(raw.startMetadata) !== JSON.stringify(raw.metadata)) problems.push('Capture, display geometry, or scope settings changed during measurement')
++  if ((raw.work !== 'restore' && raw.hiddenEvents) || raw.metadata.hidden) problems.push('Window visibility changed or window was hidden')
++  if (!raw.metadata.capture.isCapturing || raw.metadata.capture.activeBackendKind !== 'native-macos') problems.push('Native macOS system capture was not active')
++  for (const key of ['nativeOverwrites', 'sequenceGaps', 'sessionChanges', 'bufferOverflow', 'missingReceipts', 'trimmedChunks', 'consumedOutsideFrame'] as const) {
++    if (raw.counters[key]) problems.push(`${key}: ${raw.counters[key]}`)
++  }
++  if (raw.routerEnd.totalOverwriteCount !== raw.routerStart.totalOverwriteCount) problems.push('Router overwrites occurred')
++  if (raw.mode !== 'baseline' && raw.work !== 'silence' && !raw.chunks.some(c => c[5] > 0.00001)) problems.push('No non-silent captured signal verified')
++  if (raw.mode !== 'baseline' && !raw.chunks.length) problems.push('No captured chunks')
++  const scopes = raw.scopes.filter(s => raw.metadata.visibleScopes.includes(s)).map(scope => {
++    const id = raw.scopes.indexOf(scope)
++    const rows = raw.records.filter(r => r[2] === id)
++    const frames = raw.frames.filter(f => f[1] === id)
++    const frameIntervals = frames.slice(1).map((f, i) => f[2] - frames[i][2])
++    const drawWork = frames.map(f => f[3] - f[2])
++    const total: number[] = [], upper: number[] = [], delivery: number[] = [], queue: number[] = [], render: number[] = []
++    const seen = new Set<string>()
++    let invalid = 0, skipped = 0, duplicate = 0, unresolvedDelivery = 0
++    for (const r of rows) {
++      const key = `${r[0]}:${r[1]}`
++      if (seen.has(key)) { duplicate++; continue }
++      seen.add(key)
++      if (r[8] === 0) { skipped++; continue }
++      if (r[8] !== 1 || !r.slice(4, 8).every(Number.isFinite)) { invalid++; continue }
++      const capture = r[4] + clock.offset
++      // Reject impossible ordering. Overlapping receipt/capture uncertainty intervals
++      // leave delivery duration unresolved, but need not invalidate a later draw endpoint.
++      if (r[5] + timerQuantumMs < r[4] + clock.low || r[6] < r[5] || r[7] < r[6]
++          || r[7] - capture < 0) { invalid++; continue }
++      total.push(r[7] - capture)
++      upper.push(r[7] + timerQuantumMs - (r[4] + clock.low))
++      if (r[5] - timerQuantumMs >= r[4] + clock.high) delivery.push(r[5] - capture)
++      else unresolvedDelivery++
++      queue.push(r[6] - r[5]); render.push(r[7] - r[6])
++    }
++    if (raw.mode !== 'baseline' && (!total.length || invalid || skipped || duplicate)) problems.push(`${scope}: ${invalid} invalid, ${skipped} skipped, ${duplicate} duplicate, ${total.length} valid`)
++    // End-of-window arrivals still in the normal scope queue are right-censored, not successful draws.
++    const unconsumedAtStop = Math.max(0, raw.chunks.length - seen.size)
++    const pendingAtStop = raw.routerEnd.scopes[scope].queuedChunks
++    if (raw.mode !== 'baseline' && unconsumedAtStop > pendingAtStop) problems.push(`${scope}: unexplained unconsumed chunks`)
++    return { scope, latencyMs: statistics(total), upperLatencyMs: statistics(upper), captureToReceiptMs: statistics(delivery),
++      receiptToConsumptionMs: statistics(queue), consumptionToDrawEndMs: statistics(render),
++      frameWorkMs: statistics(drawWork), frameIntervalMs: statistics(frameIntervals),
++      observedFps: frames.length > 1 ? (frames.length - 1) * 1000 / (frames[frames.length - 1][2] - frames[0][2]) : 0,
++      frameCount: frames.length, skippedDrawFrames: frames.filter(f => !f[4]).length,
++      invalid, skippedChunks: skipped, duplicate, unresolvedDelivery, unconsumedAtStop, pendingAtStop }
++  })
++  if (!scopes.length || scopes.some(s => s.frameCount < 2)) problems.push('Insufficient scope frames')
++  return { durationMs: raw.stoppedAt - raw.startedAt, clock, latencyUncertaintyMs, problems, valid: problems.length === 0,
++    counters: raw.counters, chunkSizes: [...new Set(raw.chunks.map(c => c[4]))], scopes }
++}
+diff --git a/src/renderer/benchmark/controller.ts b/src/renderer/benchmark/controller.ts
+new file mode 100644
+index 0000000..5cb55ec
+--- /dev/null
++++ b/src/renderer/benchmark/controller.ts
+@@ -0,0 +1,122 @@
++import { audioCapture } from '../audio/AudioCapture'
++import { audioRouter } from '../audio/AudioRouter'
++import { isNativeAvailable } from '../audio/native'
++import { useAudioStore } from '../stores/audioStore'
++import { useSettingsStore } from '../stores/settingsStore'
++import { usePerformanceStore } from '../stores/performanceStore'
++import { createDefaultProfile } from '../../shared/profileState'
++import { SCOPE_KINDS } from '../../types/scope'
++import { BENCHMARK_BUILD, pollingControl, calibrateClock, measureTimerQuantum, latencyProbe, type BenchScope, type ClockSample, type ProbeMode } from './latencyProbe'
++
++export function installLatencyBenchmark(): void {
++  if (!BENCHMARK_BUILD || !latencyProbe) return
++  const probe = latencyProbe
++  const callbackCounters = () => (window.nativeCaptureAPI!.macosCapture as unknown as { callbackCounters(): number[] }).callbackCounters()
++  let callbackStart: number[] = []
++  let clockStart: ClockSample[] = []
++  let timerQuantumStart = 0
++  let routerStart = audioRouter.getDiagnosticsSnapshot()
++  let hiddenEvents = 0
++  document.addEventListener('visibilitychange', () => { if (probe.active) hiddenEvents++ })
++  const metadata = () => ({
++    capture: audioCapture.getStatus(), session: audioRouter.getSessionState(),
++    frameTarget: usePerformanceStore.getState().frameTarget,
++    scopeSettings: useSettingsStore.getState().scopeSettings,
++    visibleScopes: useSettingsStore.getState().visibleScopes(),
++    pixelRatio: devicePixelRatio, innerWidth, innerHeight, hidden: document.hidden,
++    canvases: [...document.querySelectorAll('canvas')].map(canvas => ({
++      width: canvas.width, height: canvas.height, cssWidth: canvas.clientWidth, cssHeight: canvas.clientHeight,
++    })),
++  })
++  const readNative = () => {
++    const api = window.nativeCaptureAPI?.macosCapture
++    if (!api) throw new Error('Native macOS capture API unavailable')
++    return api.nowMilliseconds()
++  }
++  let shadowTimer: number | undefined
++  let contention: number | undefined
++  window.prismLatencyBenchmark = {
++    async transport(variant: string) {
++      pollingControl.notify = variant === 'notify'
++      // Identical session restart and warmup on both sides of every pair.
++      await audioCapture.startSystemAudio()
++      if (audioCapture.getStatus().activeBackendKind !== 'native-macos') throw new Error('Missing CoreAudio session')
++    },
++    control(mode: string, delayMs: number) {
++      pollingControl.onFrames = mode !== 'poll'
++      window.clearTimeout(shadowTimer)
++      pollingControl.shadowCalls = 0
++      if (mode === 'shadow') {
++        const empty = window.nativeCaptureAPI!.deviceInputCapture
++        const tick = () => {
++          if (empty.drain(32).chunks.length) throw new Error('Control queue held unexpected audio')
++          pollingControl.shadowCalls++
++          shadowTimer = window.setTimeout(tick, delayMs)
++        }
++        shadowTimer = window.setTimeout(tick, delayMs)
++      }
++    },
++    contend(enabled: boolean) {
++      clearInterval(contention)
++      if (enabled) contention = window.setInterval(() => {
++        const until = performance.now() + 8
++        while (performance.now() < until) { /* Deterministic renderer contention. */ }
++      }, 40)
++    },
++    async configure(scopes: BenchScope[], frameTarget: 60 | 'display-sync') {
++      if (probe.active) throw new Error('Cannot configure during a measurement')
++      if (!isNativeAvailable() || !window.nativeCaptureAPI?.macosCapture?.getSupport().available
++          || scopes.some(scope => !window.visualizerAPI?.[scope])) {
++        throw new Error('Benchmark requires the native capture and every selected native DSP module; fallback measurements are forbidden')
++      }
++      const profile = createDefaultProfile()
++      useSettingsStore.setState({ ...profile, hiddenScopes: new Set(SCOPE_KINDS.filter(s => !scopes.includes(s as BenchScope))) })
++      usePerformanceStore.getState().setFrameTarget(frameTarget)
++      useAudioStore.getState().setRollingCaptureSeconds(null)
++      useAudioStore.getState().setInputGain(0)
++      if (!audioCapture.getStatus().isCapturing) {
++        useAudioStore.getState().setCaptureMode('system')
++        await useAudioStore.getState().startCapture()
++      }
++      const status = audioCapture.getStatus()
++      if (!status.isCapturing || status.activeBackendKind !== 'native-macos') {
++        throw new Error(`Benchmark requires native macOS system capture: ${JSON.stringify(status)}`)
++      }
++      return metadata()
++    },
++    start(mode: ProbeMode) {
++      if (document.hidden) throw new Error('Benchmark window must be visible')
++      timerQuantumStart = measureTimerQuantum()
++      clockStart = calibrateClock(readNative)
++      routerStart = audioRouter.getDiagnosticsSnapshot()
++      hiddenEvents = 0
++      callbackStart = callbackCounters()
++      pollingControl.shadowCalls = 0
++      probe.start(mode, audioRouter.getSessionState().sessionId)
++      return metadata()
++    },
++    stop() {
++      probe.stop()
++      const callbackEnd = callbackCounters()
++      const clockEnd = calibrateClock(readNative)
++      const timerQuantumMs = Math.max(timerQuantumStart, measureTimerQuantum())
++      const routerEnd = audioRouter.getDiagnosticsSnapshot()
++      return { callbackStart, callbackEnd, shadowCalls: pollingControl.shadowCalls, ...probe.export(), clockStart, clockEnd, timerQuantumMs, routerStart, routerEnd, hiddenEvents, metadata: metadata() }
++    },
++    metadata,
++  }
++}
++
++declare global {
++  interface Window {
++    prismLatencyBenchmark?: {
++      transport: (variant: string) => Promise<void>
++      control: (mode: string, delayMs: number) => void
++      contend: (enabled: boolean) => void
++      configure: (scopes: BenchScope[], frameTarget: 60 | 'display-sync') => Promise<unknown>
++      start: (mode: ProbeMode) => unknown
++      stop: () => unknown
++      metadata: () => unknown
++    }
++  }
++}
+diff --git a/src/renderer/benchmark/latencyProbe.ts b/src/renderer/benchmark/latencyProbe.ts
+new file mode 100644
+index 0000000..a46b85f
+--- /dev/null
++++ b/src/renderer/benchmark/latencyProbe.ts
+@@ -0,0 +1,204 @@
++/** Benchmark-only observation. This module never changes capture or DSP state. */
++export const BENCHMARK_BUILD = typeof __PRISM_LATENCY_BENCHMARK__ !== 'undefined' && __PRISM_LATENCY_BENCHMARK__
++export const BENCH_SCOPES = ['spectrum', 'oscilloscope', 'vectorscope', 'vumeter'] as const
++export type BenchScope = typeof BENCH_SCOPES[number]
++// The two attribution controls deliver real audio on animation frames. Only the
++// second adds an independent empty-queue timer. Never used to assess latency.
++export const pollingControl = { onFrames: false, notify: false, shadowCalls: 0 }
++export type ProbeMode = 'baseline' | 'probe' | 'trace'
++export const CHUNK_COLUMNS = ['session', 'sequence', 'nativeAt', 'receivedAt', 'sampleFrames', 'peak'] as const
++export const RECORD_COLUMNS = ['session', 'sequence', 'scope', 'frame', 'nativeAt', 'receivedAt', 'consumedAt', 'drawEnd', 'outcome', 'sampleFrames'] as const
++export const FRAME_COLUMNS = ['frame', 'scope', 'start', 'end', 'drew'] as const
++// outcome: 1 = successful draw invocation, 0 = skipped; -1 = missing receipt metadata.
++const C = CHUNK_COLUMNS.length, R = RECORD_COLUMNS.length, F = FRAME_COLUMNS.length
++
++export interface ClockSample { before: number; native: number; after: number }
++export function measureTimerQuantum(now = () => performance.now(), minimumMs = 0.1): number {
++  const deltas: number[] = []
++  let previous = now()
++  for (let i = 0; i < 1000000 && deltas.length < 32; i++) {
++    const current = now()
++    if (current > previous) { deltas.push(current - previous); previous = current }
++  }
++  if (!deltas.length) throw new Error('Renderer clock did not advance')
++  return Math.max(minimumMs, Math.min(...deltas) * 1.05)
++}
++export function calibrateClock(readNative: () => number, now = () => performance.now(), count = 64): ClockSample[] {
++  return Array.from({ length: count }, () => {
++    const before = now(), native = readNative(), after = now()
++    return { before, native, after }
++  })
++}
++
++/** Lowest round-trip bracket, widened to cover both endpoint calibrations. */
++export function clockBounds(start: ClockSample[], end: ClockSample[], timerQuantumMs = 0) {
++  const best = (samples: ClockSample[]) => samples.filter(s =>
++    Number.isFinite(s.native) && Number.isFinite(s.before) && Number.isFinite(s.after) && s.after >= s.before,
++  ).sort((a, b) => (a.after - a.before) - (b.after - b.before))[0]
++  const a = best(start), b = best(end)
++  if (!a || !b) throw new Error('Missing valid clock calibration')
++  const low = Math.min(a.before - a.native, b.before - b.native) - timerQuantumMs
++  const high = Math.max(a.after - a.native, b.after - b.native) + timerQuantumMs
++  return { low, high, offset: (low + high) / 2, uncertaintyMs: (high - low) / 2,
++    endpointDriftMs: Math.abs((a.before + a.after) / 2 - a.native - ((b.before + b.after) / 2 - b.native)) }
++}
++
++export function percentile(values: number[], fraction: number): number | null {
++  if (!values.length) return null
++  const sorted = [...values].sort((a, b) => a - b)
++  return sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1))]
++}
++
++export class LatencyProbe {
++  active = false
++  mode: ProbeMode = 'probe'
++  private chunks: Float64Array
++  private records: Float64Array
++  private frames: Float64Array
++  private receiptSlots: Int32Array
++  private boundaryChunks = 0
++  private latestNativeOverwrites = 0
++  private chunkCount = 0
++  private recordCount = 0
++  private frameCount = 0
++  private frameRecordStart = 0
++  private currentFrame = -1
++  private currentScope = -1
++  private didDraw = false
++  private session = 0
++  private lastSequence = 0
++  private nativeOverwrites = 0
++  private sequenceGaps = 0
++  private sessionChanges = 0
++  private overflow = 0
++  private missingReceipts = 0
++  private trimmedChunks = 0
++  private outsideFrame = 0
++  private nativeQueueMax = 0
++  private lastNativeOverwrites: number | null = null
++  private queueBeforeDrainMax = 0
++  private hiddenPolls = 0
++  private polls = 0
++  private emptyPolls = 0
++  private emptyDrainMs = 0
++  private startedAt = 0
++  private stoppedAt = 0
++  constructor(private capacity = 262144, private now = () => performance.now()) {
++    this.chunks = new Float64Array(capacity * C)
++    this.records = new Float64Array(capacity * R)
++    this.frames = new Float64Array(65536 * F)
++    this.receiptSlots = new Int32Array(8192).fill(-1)
++  }
++  start(mode: ProbeMode, session: number): void {
++    if (this.active) throw new Error('Benchmark already running')
++    this.mode = mode
++    this.session = session
++    this.chunkCount = this.recordCount = this.frameCount = this.lastSequence = 0
++    this.nativeOverwrites = this.sequenceGaps = this.sessionChanges = this.overflow = 0
++    this.missingReceipts = this.trimmedChunks = this.outsideFrame = this.nativeQueueMax = 0
++    this.currentFrame = -1
++    this.lastNativeOverwrites = this.latestNativeOverwrites
++    this.queueBeforeDrainMax = this.hiddenPolls = 0
++    this.polls = this.emptyPolls = this.emptyDrainMs = 0
++    this.boundaryChunks = 0
++    this.receiptSlots.fill(-1)
++    this.startedAt = this.now()
++    this.active = true
++  }
++  sessionChanged(session: number): void {
++    if (!this.active || session === this.session) return
++    this.sessionChanges++
++    this.session = session
++    this.lastSequence = 0
++    this.lastNativeOverwrites = null
++    this.receiptSlots.fill(-1)
++  }
++  poll(chunks: number, start: number, remaining: number): void {
++    if (!this.active) return
++    this.queueBeforeDrainMax = Math.max(this.queueBeforeDrainMax, chunks + remaining)
++    if (document.hidden) this.hiddenPolls++
++    this.polls++
++    if (!chunks) {
++      this.emptyPolls++
++      this.emptyDrainMs += this.now() - start
++    }
++  }
++  nativeDrain(overwrites: number, queueDepth: number, trimmed: number): void {
++    this.latestNativeOverwrites = overwrites
++    if (!this.active || this.mode === 'baseline') return
++    if (this.lastNativeOverwrites !== null) this.nativeOverwrites += Math.max(0, overwrites - this.lastNativeOverwrites)
++    this.lastNativeOverwrites = overwrites
++    this.nativeQueueMax = Math.max(this.nativeQueueMax, queueDepth)
++    this.trimmedChunks += trimmed
++  }
++  receipt(sequence: number, nativeAt: number, sampleFrames: number, peak: number): void {
++    if (!this.active || this.mode === 'baseline') return
++    const receivedAt = this.now()
++    if (this.lastSequence && sequence !== this.lastSequence + 1) this.sequenceGaps += Math.max(1, sequence - this.lastSequence - 1)
++    this.lastSequence = sequence
++    if (this.chunkCount >= this.capacity) { this.overflow++; return }
++    const row = this.chunkCount++, i = row * C
++    this.chunks[i] = this.session; this.chunks[i + 1] = sequence
++    this.chunks[i + 2] = nativeAt; this.chunks[i + 3] = receivedAt
++    this.chunks[i + 4] = sampleFrames; this.chunks[i + 5] = peak
++    this.receiptSlots[sequence % this.receiptSlots.length] = row
++  }
++  beginFrame(scope: BenchScope): void {
++    if (!this.active) return
++    if (this.currentFrame !== -1) throw new Error('Nested benchmark frames')
++    if (this.frameCount >= this.frames.length / F) { this.overflow++; return }
++    this.currentScope = BENCH_SCOPES.indexOf(scope)
++    this.currentFrame = this.frameCount++
++    this.frameRecordStart = this.recordCount
++    this.didDraw = false
++    const i = this.currentFrame * F
++    this.frames[i] = this.currentFrame; this.frames[i + 1] = this.currentScope
++    this.frames[i + 2] = this.now()
++    if (this.mode === 'trace') performance.mark(`prism.frame.${this.currentFrame}.${scope}.start`)
++  }
++  consume(scope: string, sequence: number): void {
++    if (!this.active || this.mode === 'baseline' || !BENCH_SCOPES.includes(scope as BenchScope)) return
++    if (this.currentFrame < 0 || BENCH_SCOPES[this.currentScope] !== scope) { this.outsideFrame++; return }
++    if (this.chunkCount === 0 || (this.chunks[0] === this.session && sequence < this.chunks[1])) { this.boundaryChunks++; return }
++    if (this.recordCount >= this.capacity) { this.overflow++; return }
++    const i = this.recordCount++ * R
++    const slot = this.receiptSlots[sequence % this.receiptSlots.length], c = slot * C
++    const found = slot >= 0 && this.chunks[c] === this.session && this.chunks[c + 1] === sequence
++    if (!found) this.missingReceipts++
++    this.records[i] = this.session; this.records[i + 1] = sequence
++    this.records[i + 2] = this.currentScope; this.records[i + 3] = this.currentFrame
++    this.records[i + 4] = found ? this.chunks[c + 2] : NaN
++    this.records[i + 5] = found ? this.chunks[c + 3] : NaN
++    this.records[i + 6] = this.now(); this.records[i + 7] = NaN
++    this.records[i + 8] = found ? 0 : -1
++    this.records[i + 9] = found ? this.chunks[c + 4] : 0
++  }
++  drawn(): void { if (this.active) this.didDraw = true }
++  endFrame(): void {
++    if (!this.active || this.currentFrame < 0) return
++    // Capture endpoint before observer bookkeeping and trace emission.
++    const end = this.now(), i = this.currentFrame * F
++    this.frames[i + 3] = end; this.frames[i + 4] = Number(this.didDraw)
++    for (let row = this.frameRecordStart; row < this.recordCount; row++) {
++      const r = row * R
++      this.records[r + 7] = end
++      if (this.records[r + 8] !== -1) this.records[r + 8] = Number(this.didDraw)
++    }
++    if (this.mode === 'trace') performance.mark(`prism.frame.${this.currentFrame}.${BENCH_SCOPES[this.currentScope]}.end`)
++    this.currentFrame = -1
++  }
++  stop(): void { this.stoppedAt = this.now(); this.active = false }
++  export() {
++    if (this.active) throw new Error('Stop before export')
++    const rows = (data: Float64Array, count: number, width: number) => Array.from({ length: count }, (_, i) => Array.from(data.subarray(i * width, (i + 1) * width)))
++    return { mode: this.mode, startedAt: this.startedAt, stoppedAt: this.stoppedAt,
++      scopes: BENCH_SCOPES, chunkColumns: CHUNK_COLUMNS, recordColumns: RECORD_COLUMNS, frameColumns: FRAME_COLUMNS,
++      chunks: rows(this.chunks, this.chunkCount, C), records: rows(this.records, this.recordCount, R), frames: rows(this.frames, this.frameCount, F),
++      counters: { hiddenPolls: this.hiddenPolls, queueBeforeDrainMax: this.queueBeforeDrainMax, polls: this.polls, emptyPolls: this.emptyPolls, emptyDrainMs: this.emptyDrainMs, boundaryChunks: this.boundaryChunks, nativeOverwrites: this.nativeOverwrites, sequenceGaps: this.sequenceGaps, sessionChanges: this.sessionChanges,
++        bufferOverflow: this.overflow, missingReceipts: this.missingReceipts, trimmedChunks: this.trimmedChunks,
++        consumedOutsideFrame: this.outsideFrame, nativeQueueMax: this.nativeQueueMax } }
++  }
++}
++
++// Allocate only in the explicit benchmark build, never in a normal build.
++export const latencyProbe = BENCHMARK_BUILD ? new LatencyProbe() : null
+diff --git a/src/types/latencyBenchmark.d.ts b/src/types/latencyBenchmark.d.ts
+new file mode 100644
+index 0000000..4743f7d
+--- /dev/null
++++ b/src/types/latencyBenchmark.d.ts
+@@ -0,0 +1 @@
++declare const __PRISM_LATENCY_BENCHMARK__: boolean
+diff --git a/test/latency-benchmark-integration.test.ts b/test/latency-benchmark-integration.test.ts
+new file mode 100644
+index 0000000..0b67b88
+--- /dev/null
++++ b/test/latency-benchmark-integration.test.ts
+@@ -0,0 +1,104 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { AudioRouter } from '../src/renderer/audio/AudioRouter'
++import { VisualizerFrameLoop } from '../src/renderer/visualizers/visualizerFrameLoop'
++import type { FrameScheduler } from '../src/renderer/visualizers/frameScheduler'
++import { latencyProbe } from '../src/renderer/benchmark/latencyProbe'
++
++test('real router drains bind to the active visualizer frame without modifying samples', () => {
++  const probe = latencyProbe!
++  const router = new AudioRouter()
++  const session = router.beginSession(48000, 2, 'native-macos')
++  router.setVisualizerConsumerDemand('bench-test', { spectrum: true })
++  const callbacks = new Set<() => void>()
++  const scheduler = { subscribe(callback: () => void) { callbacks.add(callback); return () => callbacks.delete(callback) } } as FrameScheduler
++  const left = Float32Array.of(0.5, 0.25), right = Float32Array.of(-0.5, -0.25)
++  let observed: ReturnType<AudioRouter['flushPendingSpectrumStereoSamples']> = []
++  const loop = new VisualizerFrameLoop({ frameScheduler: scheduler, benchmarkScope: 'spectrum', shouldRun: () => true,
++    onFrame: () => { observed = router.flushPendingSpectrumStereoSamples(); probe.drawn() } })
++  probe.start('probe', session)
++  probe.receipt(4, 100, 2, 0.5)
++  router.ingestChunk(left, right, { sessionId: session, sequence: 4, capturedAt: 100 })
++  loop.start()
++  for (const cb of callbacks) cb()
++  assert.equal(observed[0].left, left)
++  assert.equal(observed[0].right, right)
++  for (const cb of callbacks) cb()
++  loop.dispose(); probe.stop()
++  const raw = probe.export()
++  assert.equal(raw.records.length, 1)
++  assert.equal(raw.records[0][1], 4)
++  assert.equal(raw.records[0][8], 1)
++  assert.equal(raw.frames.length, 2)
++  assert.equal(callbacks.size, 0)
++})
++
++test('ready delivery coalesces hidden timers, restores promptly and ignores a callback from a stopped session', async () => {
++  const { NativePolledCaptureBackend } = await import('../src/renderer/audio/AudioCapture')
++  const { pollingControl } = await import('../src/renderer/benchmark/latencyProbe')
++  const callbacks: Array<() => void> = []
++  const timeouts = new Map<number, () => void>()
++  const visibility = Object.assign(new EventTarget(), { hidden: false })
++  let timer = 0, drains = 0, unsubscribed = 0
++  const api = {
++    getSupport: () => ({ available: true, reason: null }),
++    start: (deviceId = 'default') => ({ sampleRate: 48000, channelCount: 2, deviceId, deviceLabel: deviceId }),
++    stop() {}, nowMilliseconds: () => 0,
++    subscribeReady(ready: () => void) { callbacks.push(ready) },
++    unsubscribeReady() { unsubscribed++ },
++    drain(max?: number) {
++      assert.equal(max, 32)
++      drains++
++      return { chunks: [], overwriteCount: 0, queueDepth: 0 }
++    },
++  }
++  class Backend extends NativePolledCaptureBackend {
++    readonly kind = 'native-macos' as const
++    protected getNativeCaptureModule() { return api }
++    protected getBackendLabel() { return 'test' }
++    protected listNativeSources() { return [] }
++  }
++  const backend = new Backend({ kind: 'native-macos', available: true, reason: null })
++  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
++  const priorDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
++  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
++    setTimeout(fn: () => void) { timeouts.set(++timer, fn); return timer },
++    clearTimeout(id: number) { timeouts.delete(id) },
++  } })
++  Object.defineProperty(globalThis, 'document', { configurable: true, value: visibility })
++  pollingControl.notify = true
++  try {
++    await backend.start({ deviceId: 'A' })
++    assert.equal(backend.getStatus().activeSourceId, 'A')
++    assert.equal(timeouts.size, 0)
++    callbacks[0]()
++    assert.equal(drains, 1)
++    visibility.hidden = true
++    callbacks[0]()
++    callbacks[0]()
++    assert.equal(timeouts.size, 1)
++    visibility.hidden = false
++    visibility.dispatchEvent(new Event('visibilitychange'))
++    assert.equal(timeouts.size, 0)
++    assert.equal(drains, 2)
++    visibility.hidden = true
++    callbacks[0]()
++    const staleTimer = [...timeouts.values()][0]
++    await backend.stop()
++    visibility.hidden = false
++    await backend.start({ deviceId: 'B' })
++    assert.equal(backend.getStatus().activeSourceId, 'B')
++    callbacks[0]()
++    staleTimer()
++    callbacks[1]()
++    assert.equal(drains, 3)
++    assert.equal(unsubscribed, 1)
++  } finally {
++    await backend.stop()
++    pollingControl.notify = false
++    for (const [key, descriptor] of [['window', priorWindow], ['document', priorDocument]] as const) {
++      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
++      else Reflect.deleteProperty(globalThis, key)
++    }
++  }
++})
+diff --git a/test/latency-benchmark.test.ts b/test/latency-benchmark.test.ts
+new file mode 100644
+index 0000000..5d75f48
+--- /dev/null
++++ b/test/latency-benchmark.test.ts
+@@ -0,0 +1,139 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { LatencyProbe, clockBounds, calibrateClock, percentile } from '../src/renderer/benchmark/latencyProbe'
++import { analyzeMeasurement, type RawMeasurement } from '../src/renderer/benchmark/analyze'
++
++const calibration = [{ before: 0, native: 1000, after: 0.2 }]
++function fixture(capacity = 100) {
++  let time = 0
++  const probe = new LatencyProbe(capacity, () => time)
++  probe.start('probe', 7)
++  return { probe, at: (t: number) => { time = t } }
++}
++function raw(probe: LatencyProbe): RawMeasurement {
++  const router = { totalOverwriteCount: 0, scopes: { spectrum: { queuedChunks: 0 } } } as RawMeasurement['routerStart']
++  return { ...probe.export(), clockStart: calibration, clockEnd: calibration, hiddenEvents: 0,
++    routerStart: router, routerEnd: router, metadata: { hidden: false, visibleScopes: ['spectrum'],
++      capture: { activeBackendKind: 'native-macos', isCapturing: true } } }
++}
++test('clock calibration brackets calls and retains drift as uncertainty', () => {
++  let clock = 0
++  const samples = calibrateClock(() => 1000, () => clock++, 2)
++  assert.deepEqual(samples, [{ before: 0, native: 1000, after: 1 }, { before: 2, native: 1000, after: 3 }])
++  const bounds = clockBounds([{ before: 1, native: 1000, after: 9 }, ...calibration], [{ before: 100, native: 1099, after: 100.2 }])
++  assert.equal(bounds.low, -1000)
++  assert.ok(Math.abs(bounds.high + 998.8) < 1e-9)
++  assert.ok(Math.abs(bounds.uncertaintyMs - 0.6) < 1e-9)
++  assert.throws(() => clockBounds([], calibration))
++})
++test('multiple chunks retain their own capture ages and exact frame association', () => {
++  const { probe, at } = fixture()
++  at(3); probe.receipt(1, 1001, 128, 0.02)
++  at(4); probe.receipt(2, 1002, 256, 0.03)
++  at(8); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.consume('spectrum', 2)
++  probe.drawn(); at(10); probe.endFrame()
++  at(20); probe.beginFrame('spectrum'); probe.drawn(); at(21); probe.endFrame()
++  probe.stop()
++  const data = raw(probe), summary = analyzeMeasurement(data)
++  assert.equal(data.records.length, 2, 'redrawing without new audio must not add samples')
++  assert.equal(data.records[0][3], data.records[1][3])
++  assert.equal(data.records[0][9], 128)
++  assert.equal(summary.scopes[0].latencyMs.count, 2)
++  assert.ok(Math.abs(summary.scopes[0].latencyMs.p95! - 8.9) < 1e-8)
++  assert.equal(summary.scopes[0].upperLatencyMs.p95, 9)
++  assert.equal(summary.valid, true)
++})
++test('skipped frames are not reported as successful low latency', () => {
++  const { probe, at } = fixture()
++  at(3); probe.receipt(1, 1001, 128, 0.02)
++  at(4); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.endFrame(); probe.stop()
++  const result = analyzeMeasurement(raw(probe))
++  assert.equal(result.scopes[0].skippedChunks, 1)
++  assert.equal(result.scopes[0].latencyMs.count, 0)
++  assert.equal(result.valid, false)
++})
++test('negative clock ordering is invalid, never clamped into a fast result', () => {
++  const { probe, at } = fixture()
++  at(3); probe.receipt(1, 1100, 128, 0.02)
++  at(4); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.drawn(); probe.endFrame(); probe.stop()
++  const result = analyzeMeasurement(raw(probe))
++  assert.equal(result.scopes[0].invalid, 1)
++  assert.equal(result.scopes[0].latencyMs.count, 0)
++})
++test('same sequence from a new session cannot use old receipt metadata', () => {
++  const { probe, at } = fixture()
++  at(3); probe.receipt(1, 1001, 128, 0.02)
++  probe.sessionChanged(8)
++  at(4); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.drawn(); probe.endFrame(); probe.stop()
++  assert.equal(probe.export().counters.sessionChanges, 1)
++  assert.equal(probe.export().records[0][8], -1)
++  assert.equal(analyzeMeasurement(raw(probe)).valid, false)
++})
++test('native drops, trimming, sequence gaps and metadata loss are explicit', () => {
++  const { probe, at } = fixture()
++  probe.nativeDrain(2, 3, 1)
++  at(3); probe.receipt(1, 1001, 128, 0.02); probe.receipt(4, 1002, 128, 0.02)
++  probe.beginFrame('spectrum'); probe.consume('spectrum', 3); probe.endFrame(); probe.stop()
++  const counters = probe.export().counters
++  assert.equal(counters.nativeOverwrites, 2)
++  assert.equal(counters.sequenceGaps, 2)
++  assert.equal(counters.trimmedChunks, 1)
++  assert.equal(counters.missingReceipts, 1)
++})
++test('pre-existing boundary chunks are excluded explicitly, pending tail remains censored', () => {
++  const { probe, at } = fixture()
++  at(3); probe.receipt(10, 1001, 128, 0.02)
++  probe.beginFrame('spectrum'); probe.consume('spectrum', 9); probe.consume('spectrum', 10); probe.drawn(); probe.endFrame()
++  at(5); probe.receipt(11, 1004, 128, 0.02)
++  at(6); probe.beginFrame('spectrum'); probe.drawn(); probe.endFrame(); probe.stop()
++  const data = raw(probe)
++  data.routerEnd = { ...data.routerEnd, scopes: { ...data.routerEnd.scopes, spectrum: { ...data.routerEnd.scopes.spectrum, queuedChunks: 1 } } }
++  const result = analyzeMeasurement(data)
++  assert.equal(result.counters.boundaryChunks, 1)
++  assert.equal(result.scopes[0].latencyMs.count, 1)
++  assert.equal(result.scopes[0].unconsumedAtStop, 1)
++  assert.equal(result.valid, true)
++})
++test('baseline observes frames but records no chunk probes; overflow never silently overwrites', () => {
++  const { probe, at } = fixture(1)
++  at(3); probe.receipt(1, 1001, 128, 0.02); probe.receipt(2, 1002, 128, 0.02)
++  probe.stop()
++  assert.equal(probe.export().chunks.length, 1)
++  assert.equal(probe.export().counters.bufferOverflow, 1)
++  probe.start('baseline', 7); probe.receipt(1, 1001, 128, 0.02)
++  probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.drawn(); probe.endFrame(); probe.stop()
++  assert.equal(probe.export().records.length, 0)
++  assert.equal(probe.export().frames.length, 1)
++})
++test('quantiles use nearest rank and preserve worst-case tails', () => {
++  assert.equal(percentile([], 0.95), null)
++  assert.equal(percentile([2, 100, 1, 3], 0.5), 2)
++  assert.equal(percentile([2, 100, 1, 3], 0.95), 100)
++})
++
++test('timer-quantized delivery is unresolved while later draw latency remains measurable', () => {
++  const { probe, at } = fixture()
++  at(1); probe.receipt(1, 1001.05, 128, 0.02)
++  at(4); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.drawn(); at(5); probe.endFrame()
++  at(10); probe.beginFrame('spectrum'); probe.drawn(); probe.endFrame(); probe.stop()
++  const data = raw(probe); data.timerQuantumMs = 0.1
++  const result = analyzeMeasurement(data)
++  assert.equal(result.valid, true)
++  assert.equal(result.scopes[0].unresolvedDelivery, 1)
++  assert.equal(result.scopes[0].captureToReceiptMs.count, 0)
++  assert.equal(result.scopes[0].latencyMs.count, 1)
++  assert.ok(Math.abs(result.latencyUncertaintyMs - 0.3) < 1e-8)
++  assert.ok(result.scopes[0].upperLatencyMs.p95! > result.scopes[0].latencyMs.p95!)
++})
++
++test('duplicate consumption and changed configuration cannot support a claim', () => {
++  const { probe, at } = fixture()
++  at(3); probe.receipt(1, 1001, 128, 0.02)
++  at(4); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.drawn(); probe.endFrame()
++  at(8); probe.beginFrame('spectrum'); probe.consume('spectrum', 1); probe.drawn(); probe.endFrame(); probe.stop()
++  const data = raw(probe); data.startMetadata = { changed: true }
++  const result = analyzeMeasurement(data)
++  assert.equal(result.scopes[0].duplicate, 1)
++  assert.equal(result.valid, false)
++  assert.ok(result.problems.some(p => p.includes('settings changed')))
++})
+diff --git a/test/presentation-benchmark.test.mjs b/test/presentation-benchmark.test.mjs
+new file mode 100644
+index 0000000..01fbacc
+--- /dev/null
++++ b/test/presentation-benchmark.test.mjs
+@@ -0,0 +1,62 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { linkPresentation } from '../scripts/benchmark/presentation.mjs'
++const fixture = () => {
++  const identity = { sequence_number: 2, source_id: 1 }
++  const event = (name, ph, ts, args = {}, extra = {}) => ({ name, ph, ts, args, pid: 10, tid: 20, id2: { local: '0x3' }, ...extra })
++  const events = [
++    event('AnimationFrame', 'b', 100000, { id: 'exact-id', animation_frame_timing_info: { begin_frame_id: identity } }),
++    event('AnimationFrame', 'e', 104000),
++    event('FireAnimationFrame', 'X', 101000, {}, { dur: 2000 }),
++    event('prism.frame.0.spectrum.start', 'I', 101100, { data: { callTime: 101100, startTime: 1.1 } }),
++    event('prism.frame.0.spectrum.end', 'I', 102100, { data: { callTime: 102100, startTime: 2.1 } }),
++    event('AnimationFrame::Presentation', 'n', 110000, { id: 'exact-id', begin_frame_id: identity }),
++    event('PipelineReporter', 'b', 99000, { frame_reporter: { frame_source: 1, frame_sequence: 2, state: 'STATE_PRESENTED_ALL' } }, { tid: 30 }),
++  ]
++  const raw = { scopes: ['spectrum'], frames: [[0, 0, 1, 2, 1]], records: [[1, 4, 0, 0, 1001, 1, 1.5, 2, 1, 128]] }
++  const clock = { offset: -1000, uncertaintyMs: 0.1, timerQuantumMs: 0.1 }
++  return { events, raw, clock }
++}
++test('presentation estimate requires complete identity chain and calibrated clock bridge', () => {
++  const { events, raw, clock } = fixture(), result = linkPresentation(events, raw, clock)
++  assert.equal(result.available, true)
++  assert.equal(result.samples[0].latencyMs, 9)
++  assert.equal(result.frameLinks[0].drawToPresentationEstimateMs, 8)
++})
++test('duplicate or wrong-frame presentation is rejected, regardless of proximity', () => {
++  const { events, raw, clock } = fixture()
++  assert.equal(linkPresentation([...events, events[5]], raw, clock).available, false)
++  events[5].args.begin_frame_id = { source_id: 1, sequence_number: 3 }
++  assert.equal(linkPresentation(events, raw, clock).available, false)
++})
++test('a partial compositor frame or marker outside its RAF task cannot establish presentation', () => {
++  const { events, raw, clock } = fixture()
++  events[6].args.frame_reporter.state = 'STATE_PRESENTED_PARTIAL'
++  assert.equal(linkPresentation(events, raw, clock).available, false)
++  events[6].args.frame_reporter.state = 'STATE_PRESENTED_ALL'
++  events[2].dur = 10
++  assert.equal(linkPresentation(events, raw, clock).available, false)
++})
++
++test('a forked compositor report must present the exact original full display frame', async () => {
++  const { parseTrace } = await import('../scripts/benchmark/presentation.mjs')
++  const { events, raw, clock } = fixture()
++  const full = events[6]
++  const exactId = parseTrace('{"display_trace_id":9007199254740993}').display_trace_id
++  Object.assign(full.args.frame_reporter, { display_trace_id: exactId, layer_tree_host_id: 2 })
++  events[5].args.begin_frame_id = { source_id: 1, sequence_number: 3 }
++  const fork = structuredClone(full)
++  fork.id2.local = '0x4'
++  Object.assign(fork.args.frame_reporter, { frame_type: 'FORKED', state: 'STATE_PRESENTED_PARTIAL', frame_sequence: 3 })
++  const end = r => ({ ...r, args: {}, ph: 'e', ts: events[5].ts })
++  events.push(fork, end(full), end(fork))
++  assert.equal(linkPresentation(events, raw, clock).frameLinks[0].displayId, exactId)
++  fork.args.frame_reporter.display_trace_id = parseTrace('{"display_trace_id":9007199254740992}').display_trace_id
++  assert.equal(linkPresentation(events, raw, clock).available, false)
++  fork.args.frame_reporter.display_trace_id = exactId
++  events.at(-1).ts++
++  assert.equal(linkPresentation(events, raw, clock).available, false)
++  events.at(-1).ts--
++  full.args.frame_reporter.state = 'STATE_PRESENTED_PARTIAL'
++  assert.equal(linkPresentation(events, raw, clock).available, false)
++})

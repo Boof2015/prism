@@ -40,8 +40,8 @@ import {
   clampDraggedMainWindowBounds,
   clampRestoredWindowBounds,
   raiseWindowAboveNormalPopouts,
-  resolveExpandedMainWindowBounds,
 } from '../shared/windowGeometry'
+import { MainWindowSettingsController } from './mainWindowSettings'
 import { calculateResizedWindowBounds } from '../shared/windowResize'
 import { FileBackedProfileLibrary } from './profileLibrary'
 import { AudioClipLibrary } from './audioClipLibrary'
@@ -54,9 +54,12 @@ import { NowPlayingManager } from './services/nowPlayingManager'
 import { bindNowPlayingWindowConsumer } from './services/nowPlayingWindowConsumer'
 import { AstraIntegrationService } from './services/astraIntegration'
 import { TidalProvider } from './services/tidalProvider'
+import { GenericMediaProvider } from './services/genericMediaProvider'
 import { MacSpotifyProvider } from './services/macSpotifyProvider'
 import { SecretVault } from './services/secretVault'
 import { checkForUpdates, resolveSafeReleaseUrl } from './services/updates'
+import { MAX_THEME_LINK_LENGTH } from '../shared/themeLink'
+import { reviewThemeLink } from './reviewThemeLink'
 import { FileBackedThemeLibrary } from './themeLibrary'
 import { normalizeWindowBackgroundState } from '../shared/windowState'
 import { FileBackedWindowStateStore } from './windowStateStore'
@@ -109,7 +112,7 @@ let allowMainWindowClose = false
 let mainWindowClosePending = false
 let pendingMainWindowCloseDisposition: MainWindowCloseDisposition | null = null
 let suppressMainWindowSyncUntil = 0
-let mainWindowLogicalBounds: WindowBounds | null = null
+let mainWindowSettings: MainWindowSettingsController | null = null
 let windowRecreationPending = false
 let isAppQuitting = false
 let dockingQuitFlushed = false
@@ -133,6 +136,9 @@ let nowPlayingConfigBoundsTimer: ReturnType<typeof setTimeout> | null = null
 const windowSettingsHeights = new Map<number, number>()
 const windowSettingsBottomAnchors = new Map<number, number>()
 const pendingProfileOpenPaths: string[] = []
+let pendingThemeLink: string | null = null
+let reviewingThemeLink = false
+let desktopInitialized = false
 
 let profileLibrary: FileBackedProfileLibrary | null = null
 let themeLibrary: FileBackedThemeLibrary | null = null
@@ -1008,6 +1014,7 @@ function getNowPlayingManager(): NowPlayingManager {
         new MacSpotifyProvider({
           windowsMediaApi: getNativeWindowsMediaApi(),
         }),
+        new GenericMediaProvider({ windowsMediaApi: getNativeWindowsMediaApi() }),
         new TidalProvider({
           windowsMediaApi: getNativeWindowsMediaApi(),
         }),
@@ -1040,6 +1047,44 @@ function extractProfilePathsFromArgv(argv: string[]): string[] {
   return argv
     .filter((value) => extname(value).toLowerCase() === '.prsm')
     .map((value) => resolve(value))
+}
+
+function receiveThemeLink(uri: string): void {
+  if (pendingThemeLink !== null || reviewingThemeLink || isAppQuitting) return
+  pendingThemeLink = uri.length <= MAX_THEME_LINK_LENGTH ? uri : ''
+  if (desktopInitialized) {
+    focusMainWindow()
+    void processPendingThemeLink()
+  }
+}
+
+function receiveLaunchArguments(argv: string[]): void {
+  const uri = argv.find(arg => /^prism:/i.test(arg))
+  if (uri !== undefined) receiveThemeLink(uri)
+  else queueProfileOpenPaths(extractProfilePathsFromArgv(argv))
+}
+
+async function processPendingThemeLink(): Promise<void> {
+  if (!mainRendererReady || reviewingThemeLink || pendingThemeLink === null) return
+  const uri = pendingThemeLink
+  pendingThemeLink = null
+  reviewingThemeLink = true
+  try {
+    const snapshot = await reviewThemeLink(uri, getThemeLibrary(), showCustomDialog)
+    if (snapshot) {
+      applyNativeThemeSnapshot(snapshot)
+      for (const win of [mainWindow, nowPlayingConfigWindow]) {
+        if (win && !win.isDestroyed()) win.webContents.send('themes:external-activated', snapshot)
+      }
+    }
+  } catch (error) {
+    if (!isAppQuitting) await showCustomDialog({
+      type: 'confirm', title: 'Theme import', buttons: ['Close'],
+      message: error instanceof Error && !('code' in error) ? error.message : 'Prism could not save the theme. Check the Themes folder and try again.',
+    })
+  } finally {
+    reviewingThemeLink = false
+  }
 }
 
 function focusMainWindow(): void {
@@ -1117,6 +1162,7 @@ function scheduleMainWindowBoundsSave(window: BrowserWindow): void {
   mainWindowBoundsTimer = setTimeout(() => {
     mainWindowBoundsTimer = null
     if (isMainWindowSyncSuppressed()) {
+      scheduleMainWindowBoundsSave(window)
       return
     }
     sendMainWindowBoundsChanged(window)
@@ -1251,8 +1297,8 @@ function setSettingsHeightForWindow(window: BrowserWindow, height: number): void
 }
 
 function toLogicalBounds(window: BrowserWindow, bounds = window.getBounds()): WindowBounds {
-  if (isMainRendererWindow(window) && mainWindowLogicalBounds) {
-    return { ...mainWindowLogicalBounds }
+  if (isMainRendererWindow(window) && mainWindowSettings) {
+    return mainWindowSettings.logicalBounds
   }
 
   return {
@@ -1261,42 +1307,10 @@ function toLogicalBounds(window: BrowserWindow, bounds = window.getBounds()): Wi
   }
 }
 
-function syncMainWindowLogicalBounds(window: BrowserWindow, bounds = window.getBounds()): void {
-  if (windowDocking?.controller.ownsGeometry) return
-  if (!isMainRendererWindow(window)) {
-    return
-  }
-
-  const x = supportsGeometryPersistence()
-    ? bounds.x
-    : mainWindowLogicalBounds?.x ?? 0
-  const y = supportsGeometryPersistence()
-    ? bounds.y
-    : mainWindowLogicalBounds?.y ?? 0
-
-  mainWindowLogicalBounds = normalizeMainWindowBounds({
-    x,
-    y,
-    width: bounds.width,
-    height: Math.max(WINDOW_DEFAULTS.minHeight, bounds.height - getSettingsHeight(window)),
-  })
-}
-
 function applyMainWindowLogicalBounds(window: BrowserWindow, bounds: WindowBounds): void {
-  if (windowDocking?.controller.ownsGeometry) return
-  const logicalBounds = clampRestoredWindowBounds(
-    normalizeMainWindowBounds(bounds),
-    getDisplayWorkAreas(),
-    RESTORED_WINDOW_VISIBLE_MARGIN,
-  )
-  mainWindowLogicalBounds = logicalBounds
+  if (windowDocking?.controller.ownsGeometry || !isMainRendererWindow(window)) return
   suppressMainWindowSync()
-  const expandedBounds = resolveExpandedMainWindowBounds(logicalBounds, getSettingsHeight(window), getDisplayWorkAreas())
-  if (!supportsGeometryPersistence()) {
-    window.setSize(expandedBounds.width, expandedBounds.height)
-    return
-  }
-  window.setBounds(expandedBounds)
+  mainWindowSettings?.setLogicalBounds(normalizeMainWindowBounds(bounds))
 }
 
 function applyLogicalBounds(window: BrowserWindow, bounds: WindowBounds): void {
@@ -1334,7 +1348,8 @@ function setWindowHeight(window: BrowserWindow, bounds: WindowBounds, height: nu
 }
 
 function applySettingsHeight(window: BrowserWindow, rawNextHeight: number): void {
-  if (isMainRendererWindow(window) && windowDocking?.controller.ownsGeometry) return
+  // Floating main settings have their own measured, screen-bounded layout protocol.
+  if (isMainRendererWindow(window) || !Number.isFinite(rawNextHeight)) return
   const currentSettingsHeight = getSettingsHeight(window)
   const nextSettingsHeight = Math.max(0, Math.round(rawNextHeight))
   const baseMinHeight = getBaseMinHeight(window)
@@ -1343,18 +1358,6 @@ function applySettingsHeight(window: BrowserWindow, rawNextHeight: number): void
   window.setMinimumSize(minW, baseMinHeight + nextSettingsHeight)
 
   if (currentSettingsHeight === nextSettingsHeight) {
-    return
-  }
-
-  if (isMainRendererWindow(window)) {
-    if (!mainWindowLogicalBounds) {
-      syncMainWindowLogicalBounds(window)
-    }
-    setSettingsHeightForWindow(window, nextSettingsHeight)
-    applyMainWindowLogicalBounds(window, toLogicalBounds(window))
-    if (currentSettingsHeight === 0 && nextSettingsHeight > 0) {
-      raiseMainWindowAboveNormalPopouts()
-    }
     return
   }
 
@@ -1809,7 +1812,42 @@ function createMainWindow(restoreBounds?: WindowBounds): void {
   } else if (background.mode === 'blurred') {
     applyAcrylicBlurBehind(mainWindow)
   }
-  syncMainWindowLogicalBounds(mainWindow)
+  const window = mainWindow
+  mainWindowSettings = new MainWindowSettingsController({
+    bounds: () => window.getBounds(),
+    normalBounds: () => window.getNormalBounds(),
+    workAreas: getDisplayWorkAreas,
+    zoomFactor: () => window.webContents.getZoomFactor(),
+    chromeHeight: () => Math.max(0, window.getBounds().height - window.getContentBounds().height),
+    maximized: () => window.isMaximized(),
+    fullScreen: () => window.isFullScreen(),
+    setMinimumHeight: height => {
+      const [width, previousHeight] = window.getMinimumSize()
+      if (previousHeight !== height) window.setMinimumSize(width, height)
+    },
+    setBounds: bounds => {
+      suppressMainWindowSync()
+      if (supportsGeometryPersistence()) window.setBounds(bounds)
+      else window.setSize(bounds.width, bounds.height)
+    },
+    publish: layout => window.webContents.send('window:settings-layout', layout),
+  })
+  if (restoreBounds) mainWindowSettings.setLogicalBounds(normalizeMainWindowBounds(restoreBounds))
+
+  const refreshSettingsLayout = (): void => {
+    if (!window.isDestroyed() && !windowDocking?.controller.ownsGeometry) mainWindowSettings?.refresh()
+  }
+  screen.on('display-added', refreshSettingsLayout)
+  screen.on('display-removed', refreshSettingsLayout)
+  screen.on('display-metrics-changed', refreshSettingsLayout)
+  window.webContents.on('zoom-changed', () => setImmediate(refreshSettingsLayout))
+  const windowModeChanged = (event: 'maximize' | 'unmaximize' | 'enter-full-screen' | 'leave-full-screen'): void => {
+    if (!windowDocking?.controller.ownsGeometry) mainWindowSettings?.modeChanged(event)
+  }
+  window.on('maximize', () => windowModeChanged('maximize'))
+  window.on('unmaximize', () => windowModeChanged('unmaximize'))
+  window.on('enter-full-screen', () => windowModeChanged('enter-full-screen'))
+  window.on('leave-full-screen', () => windowModeChanged('leave-full-screen'))
 
   mainWindow.on('close', (event) => {
     if (allowMainWindowClose || isAppQuitting || mainWindow?.webContents.isDestroyed()) {
@@ -1841,7 +1879,11 @@ function createMainWindow(restoreBounds?: WindowBounds): void {
       windowSettingsHeights.delete(mainWindow.id)
       windowSettingsBottomAnchors.delete(mainWindow.id)
     }
-    mainWindowLogicalBounds = null
+    screen.removeListener('display-added', refreshSettingsLayout)
+    screen.removeListener('display-removed', refreshSettingsLayout)
+    screen.removeListener('display-metrics-changed', refreshSettingsLayout)
+    mainWindowSettings?.dispose()
+    mainWindowSettings = null
     suppressMainWindowSyncUntil = 0
     mainRendererReady = false
     trayRendererReady = false
@@ -1863,16 +1905,12 @@ function createMainWindow(restoreBounds?: WindowBounds): void {
 
   mainWindow.on('move', () => {
     if (!mainWindow) return
-    if (!isMainWindowSyncSuppressed()) {
-      syncMainWindowLogicalBounds(mainWindow)
-    }
+    if (!windowDocking?.controller.ownsGeometry) mainWindowSettings?.geometryChanged()
     scheduleMainWindowBoundsSave(mainWindow)
   })
   mainWindow.on('resize', () => {
     if (!mainWindow) return
-    if (!isMainWindowSyncSuppressed()) {
-      syncMainWindowLogicalBounds(mainWindow)
-    }
+    if (!windowDocking?.controller.ownsGeometry) mainWindowSettings?.geometryChanged()
     scheduleMainWindowBoundsSave(mainWindow)
   })
   mainWindow.on('focus', () => {
@@ -2518,7 +2556,7 @@ function setupIPC(): void {
   })
 
   ipcMain.handle('now-playing:save-provider-config', async (_event, providerId: string, rawConfig: unknown) => {
-    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal') {
+    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal' && providerId !== 'generic') {
       throw new Error('Invalid now-playing provider.')
     }
     return getNowPlayingManager().saveProviderConfig(providerId, rawConfig)
@@ -2529,7 +2567,7 @@ function setupIPC(): void {
   })
 
   ipcMain.handle('now-playing:retry-provider', async (_event, providerId: string) => {
-    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal') {
+    if (providerId !== 'astra' && providerId !== 'spotify' && providerId !== 'tidal' && providerId !== 'generic') {
       throw new Error('Invalid now-playing provider.')
     }
     return getNowPlayingManager().retryProvider(providerId)
@@ -2794,6 +2832,15 @@ function setupIPC(): void {
     applySettingsHeight(targetWindow, panelHeight)
   })
 
+  ipcMain.on('window:set-main-settings-layout', (event, request: unknown) => {
+    const targetWindow = getWindowFromSender(event.sender)
+    if (!targetWindow || !isMainRendererWindow(targetWindow) || windowDocking?.controller.ownsGeometry) return
+    const wasOpen = mainWindowSettings?.open
+    if (mainWindowSettings?.setRequest(request) && !wasOpen && mainWindowSettings.open) {
+      raiseMainWindowAboveNormalPopouts()
+    }
+  })
+
   ipcMain.handle('desktop-integration:get', async () => {
     return refreshDesktopIntegrationSnapshot()
   })
@@ -2841,6 +2888,7 @@ function setupIPC(): void {
     mainRendererReady = true
     windowDocking?.ready()
     void processPendingProfileOpenPaths()
+    void processPendingThemeLink()
   })
 
   ipcMain.on('scope-popout:sync', (event, state: ScopePopoutSyncStateMap) => {
@@ -2931,7 +2979,11 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) {
   app.quit()
 } else {
-  queueProfileOpenPaths(extractProfilePathsFromArgv(process.argv))
+  app.on('open-url', (event, uri) => {
+    event.preventDefault()
+    receiveThemeLink(uri)
+  })
+  receiveLaunchArguments(process.argv)
 
   app.whenReady().then(async () => {
     setupPermissions()
@@ -2956,10 +3008,12 @@ if (!hasSingleInstanceLock) {
       geometryChanging: () => dockingGeometryGuard.systemChange(),
       logicalBounds: toLogicalBounds,
       prepare: window => {
+        mainWindowSettings?.reset()
         setSettingsHeightForWindow(window, 0)
         window.setMinimumSize(WINDOW_DEFAULTS.minWidth, WINDOW_DEFAULTS.minHeight)
       },
       restore: (window, bounds) => {
+        mainWindowSettings?.reset()
         setSettingsHeightForWindow(window, 0)
         window.setMinimumSize(WINDOW_DEFAULTS.minWidth, WINDOW_DEFAULTS.minHeight)
         applyMainWindowLogicalBounds(window, bounds)
@@ -2986,9 +3040,10 @@ if (!hasSingleInstanceLock) {
     appHiddenToTray = isTrayAvailable() && resolveStartHiddenAtLogin({
       isLoginLaunch: loginItemService.wasOpenedAtLogin(process.argv),
       loginLaunchMode: desktopIntegrationPreferences.loginLaunchMode,
-      hasPendingFileOpen: pendingProfileOpenPaths.length > 0,
+      hasPendingFileOpen: pendingProfileOpenPaths.length > 0 || pendingThemeLink !== null,
     })
     createMainWindow()
+    desktopInitialized = true
     void processPendingProfileOpenPaths()
   })
 
@@ -3001,8 +3056,8 @@ if (!hasSingleInstanceLock) {
   })
 
   app.on('second-instance', (_event, argv) => {
-    queueProfileOpenPaths(extractProfilePathsFromArgv(argv))
-    if (app.isReady()) {
+    receiveLaunchArguments(argv)
+    if (desktopInitialized) {
       focusMainWindow()
       void processPendingProfileOpenPaths()
     }

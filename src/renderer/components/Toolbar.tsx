@@ -565,7 +565,6 @@ export default function Toolbar({ onOpenSettings, settingsOpen }: ToolbarProps):
               : 'Waiting for captured audio'}
           aria-label={`Drag the latest ${rollingCaptureSeconds} seconds as a ${clipFormatLabel} WAV file`}
         >
-          <span className="toolbar__clip-dot" aria-hidden="true" />
           <span className="toolbar__clip-prefix">Clip </span>{rollingCaptureSeconds}s
         </button>
       ) : null}

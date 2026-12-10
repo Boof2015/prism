@@ -50,6 +50,7 @@ function createDefaultNowPlayingState(): NowPlayingState {
       },
       spotify: {},
       tidal: {},
+      generic: {},
     },
     providers: createDefaultProviderStates(),
     providerPriority: [...NOW_PLAYING_PROVIDER_IDS],

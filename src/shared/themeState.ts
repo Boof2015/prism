@@ -1318,10 +1318,13 @@ function getSectionTokenRecord(
   return theme[section] as SectionTokenMap
 }
 
+function sectionByKey(key: string): ThemeSectionName | null {
+  return Object.hasOwn(SECTION_KEY_MAP, key) ? SECTION_KEY_MAP[key] : null
+}
+
 function parseSectionValue(section: ThemeSectionName, key: string): string | null {
   const schema = SECTION_SCHEMAS[section] as Record<string, string>
-  const mapped = schema[key]
-  return mapped ?? null
+  return Object.hasOwn(schema, key) ? schema[key] : null
 }
 
 function parseThemeContent(content: string, fallbackName: string): PrismTheme {
@@ -1339,7 +1342,7 @@ function parseThemeContent(content: string, fallbackName: string): PrismTheme {
       const sectionKey = normalizeKey(sectionMatch[1] ?? '')
       currentSection = sectionKey === 'theme'
         ? 'theme'
-        : (SECTION_KEY_MAP[sectionKey] ?? null)
+        : sectionByKey(sectionKey)
       continue
     }
 
@@ -1407,7 +1410,7 @@ export function extractLegacyThemeFileId(content: string): string | null {
       const sectionKey = normalizeKey(sectionMatch[1] ?? '')
       currentSection = sectionKey === 'theme'
         ? 'theme'
-        : (SECTION_KEY_MAP[sectionKey] ?? null)
+        : sectionByKey(sectionKey)
       continue
     }
 

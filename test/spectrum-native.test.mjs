@@ -119,9 +119,13 @@ test('native capture exports preserve the renderer-facing API shape', () => {
   }
 
   assert.ok(nativeAddon.windowsMedia)
-  for (const method of ['getSupport', 'getSpotifyPlaybackState', 'sendSpotifyControl']) {
+  for (const method of ['getSupport', 'getSpotifyPlaybackState', 'sendSpotifyControl',
+    'getTidalPlaybackState', 'sendTidalControl', 'getGenericPlaybackState', 'sendGenericControl']) {
     assert.equal(typeof nativeAddon.windowsMedia[method], 'function')
   }
+  // An unknown token must never dispatch to whichever app currently owns media controls.
+  assert.throws(() => nativeAddon.windowsMedia.sendGenericControl('unknown-session', 'pause'))
+  if (process.platform !== 'win32') assert.equal(nativeAddon.windowsMedia.getGenericPlaybackState(), null)
 })
 
 test('spectrum channel-max dBFS is calibrated for bin-centered amplitudes', () => {
@@ -185,4 +189,78 @@ test('spectrum preserves Mid/Side curves while channel-max follows the louder L/
   assert.equal(spectrum.getMagnitudes()[bin], SILENCE_DB)
   assertAlmostEqual(spectrum.getSideMagnitudes()[bin], 0, 0.05, 'anti-phase Side level')
   assertAlmostEqual(spectrum.getChannelMaxMagnitudes()[bin], 0, 0.05, 'anti-phase channel max')
+})
+
+test('selecting spectrum outputs preserves each requested curve across the audio history', (t) => {
+  t.after(() => spectrum.setAnalysisOutputs(true, true))
+  for (const size of [1024, 2048, 4096, 8192, 16384]) {
+    configure(size)
+    spectrum.setSmoothing(0.9)
+    const left = createTone(501, size + 7)
+    const right = createTone(2763, size + 7, 0.25)
+    const silence = new Float32Array(size)
+    const blocks = [
+      [left.subarray(0, size / 4)], [left, right], [right, left],
+      [silence.subarray(0, size / 8)], [left, left.map(value => -value)], [silence],
+    ]
+    function frames(sideLine, channelMax) {
+      spectrum.setAnalysisOutputs(sideLine, channelMax)
+      spectrum.reset()
+      return blocks.map(([l, r]) => {
+        if (r) spectrum.pushStereoSamples(l, r)
+        else spectrum.pushSamples(l)
+        return {
+          raw: spectrum.getRawMagnitudes(), mid: spectrum.getMagnitudes(),
+          side: spectrum.getSideMagnitudes(), max: spectrum.getChannelMaxMagnitudes(),
+        }
+      })
+    }
+    const full = frames(true, true)
+    for (const [sideLine, channelMax] of [[false, false], [true, false], [false, true]]) {
+      frames(sideLine, channelMax).forEach((frame, index) => {
+        assert.deepEqual(frame.raw, full[index].raw)
+        assert.deepEqual(frame.mid, full[index].mid)
+        if (sideLine) assert.deepEqual(frame.side, full[index].side)
+        else assert.ok(frame.side.every(db => db === -100))
+        if (channelMax) assert.deepEqual(frame.max, full[index].max)
+        else assert.ok(frame.max.every(db => db === -100))
+      })
+    }
+  }
+})
+
+test('output changes clear old channel history and reference mode computes all curves', (t) => {
+  t.after(() => {
+    spectrum.setReferenceEnabled(false)
+    spectrum.setAnalysisOutputs(true, true)
+  })
+  const size = 2048
+  configure(size)
+  const left = createTone(1500, size)
+  const inverted = left.map(value => -value)
+  spectrum.setAnalysisOutputs(false, false)
+  spectrum.pushStereoSamples(left, inverted)
+  spectrum.setAnalysisOutputs(false, false)
+  assert.equal(spectrum.hasSpectrumData(), true)
+  spectrum.setAnalysisOutputs(true, true)
+  assert.equal(spectrum.hasSpectrumData(), false)
+  spectrum.pushSamples(new Float32Array(size / 4))
+  assert.ok(spectrum.getSideMagnitudes().every(db => db === SILENCE_DB))
+  assert.ok(spectrum.getChannelMaxMagnitudes().every(db => db === SILENCE_DB))
+
+  const right = new Float32Array(size)
+  spectrum.setReferenceEnabled(true)
+  spectrum.pushStereoSamples(left, right)
+  const mid = spectrum.getMagnitudes(), side = spectrum.getSideMagnitudes()
+  const max = spectrum.getChannelMaxMagnitudes(), level = spectrum.getReferenceLevel()
+  assertAlmostEqual(max[64], 0, 0.05, 'full reference channel max')
+  spectrum.setAnalysisOutputs(false, false)
+  spectrum.pushStereoSamples(left, right)
+  assert.deepEqual(spectrum.getMagnitudes(), mid)
+  assert.deepEqual(spectrum.getSideMagnitudes(), side)
+  assert.deepEqual(spectrum.getChannelMaxMagnitudes(), max)
+  assert.deepEqual(spectrum.getReferenceLevel(), level)
+  spectrum.setReferenceEnabled(false)
+  spectrum.pushStereoSamples(left, right)
+  assert.ok(spectrum.getChannelMaxMagnitudes().every(db => db === -100))
 })

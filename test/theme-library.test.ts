@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import { encodeThemeLink, THEME_LINK_PREFIX, MAX_THEME_LINK_LENGTH, MAX_THEME_PAYLOAD_BYTES } from '../src/shared/themeLink'
+import { decodeThemeLink, validImportStem } from '../src/main/themeLink'
+import { reviewThemeLink } from '../src/main/reviewThemeLink'
 import test from 'node:test'
 import { FileBackedThemeLibrary } from '../src/main/themeLibrary'
 import {
@@ -600,4 +604,86 @@ test('Waterfall inherits Spectrum colors and its own optional tokens round-trip'
   assert.match(text, /\[Waterfall\]/)
   const parsed = parseThemeFileContent(text, 'Waterfall')
   assert.deepEqual(resolveTheme(parsed).waterfall, resolveTheme(base).waterfall)
+})
+
+test('browser gzip links round-trip each preset exactly and enforce both size budgets', async () => {
+  for (const theme of createBundledThemes()) {
+    const file = serializeThemeFile(theme)
+    const uri = await encodeThemeLink('Étude 🎵', file)
+    assert.ok(uri && uri.length <= MAX_THEME_LINK_LENGTH)
+    const decoded = decodeThemeLink(uri)
+    assert.equal(decoded.name, 'Étude 🎵')
+    assert.equal(serializeThemeFile(decoded), file)
+  }
+  const incompressible = Array.from({ length: 2000 }, (_, i) => Math.imul(i, 7919).toString(36)).join('')
+  assert.equal(await encodeThemeLink('Long', incompressible), null)
+  assert.equal(await encodeThemeLink('Long', 'a'.repeat(MAX_THEME_PAYLOAD_BYTES)), null)
+})
+
+test('link decoder rejects incomplete data, extra fields, invalid settings and excessive expansion', async () => {
+  const file = serializeThemeFile(createDefaultTheme())
+  const pack = (value: unknown) => THEME_LINK_PREFIX + gzipSync(JSON.stringify(value)).toString('base64url')
+  const uri = pack({ name: 'My theme', file })
+  for (const invalid of [
+    uri.slice(0, -6), uri + '&data=extra', uri.replace('/v1?', '/v2?'), uri + '#fragment',
+    uri + 'A'.repeat(MAX_THEME_LINK_LENGTH), pack({ name: 'A', file, path: '/elsewhere' }),
+    pack({ name: 'A', file: file + '[Unknown]\nextra = 1\n' }),
+    pack({ name: 'A', file: file.replace('format = prism-theme', 'format = future') }),
+    pack({ name: 'A', file: '[Theme]\nformat = prism-theme\nversion = 2\n\n[Controls]\nflat_controls = other\n' }),
+    pack({ name: 'A', file: 'z'.repeat(MAX_THEME_PAYLOAD_BYTES * 2) }),
+  ]) assert.throws(() => decodeThemeLink(invalid), /incomplete or unsupported/)
+  assert.equal(decodeThemeLink(pack({ name: '../outside', file })).name, 'Imported theme')
+  for (const invalid of ['', 'NUL', 'COM1.txt', '_TEMPLATE', '../escape', 'a/b', 'a\\b', 'end.', '.hidden', 'constructor', 'hello\u202eworld', 'bad\nname']) {
+    assert.equal(validImportStem(invalid), false, invalid)
+  }
+})
+
+test('link review keeps existing files, rechecks the confirmed name on save and supports cancel', async t => {
+  const { library, themesDir, localStatePath, cleanup } = await createHarness()
+  t.after(cleanup)
+  await library.getSnapshot()
+  const initialState = await readFile(localStatePath, 'utf8')
+  const original = serializeThemeFile(createDefaultTheme())
+  await writeFile(join(themesDir, 'Midnight.iro'), original)
+  const variant = createDefaultTheme()
+  variant.app.accent = '#123abc'
+  const file = serializeThemeFile(variant)
+  const uri = await encodeThemeLink('Midnight', file)
+  assert.ok(uri)
+  let attempts = 0
+  const snapshot = await reviewThemeLink(uri, library, async options => {
+    attempts++
+    assert.equal(await readFile(localStatePath, 'utf8'), initialState)
+    assert.equal(options.themeSwatches?.length, 4)
+    if (attempts === 1) {
+      assert.equal(options.defaultValue, 'Midnight (2)')
+      assert.match(options.detail!, /Midnight\.iro already exists/)
+      return { buttonIndex: 0, value: 'wrong/name' }
+    }
+    if (attempts === 2) {
+      assert.match(options.detail!, /valid|filename/)
+      await writeFile(join(themesDir, 'Midnight (2).iro'), original, { flag: 'wx' })
+      return { buttonIndex: 0, value: 'Midnight (2)' }
+    }
+    assert.equal(options.defaultValue, 'Midnight (3)')
+    return { buttonIndex: 0, value: 'Night sky' }
+  })
+  assert.equal(attempts, 3)
+  assert.equal(snapshot?.activeThemeId, 'Night sky')
+  assert.equal(await readFile(join(themesDir, 'Night sky.iro'), 'utf8'), file)
+  for (const stem of ['Midnight', 'Midnight (2)']) assert.equal(await readFile(join(themesDir, stem + '.iro'), 'utf8'), original)
+  const beforeCancel = await readdir(themesDir)
+  assert.equal(await reviewThemeLink(uri, library, async () => ({ buttonIndex: 1 })), null)
+  assert.deepEqual(await readdir(themesDir), beforeCancel)
+  assert.equal((await library.getSnapshot()).activeThemeId, 'Night sky')
+})
+
+test('simultaneous link imports create the same filename only once', async t => {
+  const { library, cleanup } = await createHarness()
+  t.after(cleanup)
+  await library.getSnapshot()
+  const theme = createDefaultTheme()
+  const results = await Promise.all([library.importNewTheme(theme, 'New'), library.importNewTheme(theme, 'New')])
+  assert.equal(results.filter(Boolean).length, 1)
+  assert.equal(await library.importNewTheme(theme, 'dEfAuLt'), null)
 })

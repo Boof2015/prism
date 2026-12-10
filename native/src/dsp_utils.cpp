@@ -217,7 +217,7 @@ void FIRFilter::designBandpass(float centerFreq, float bandwidth, float sampleRa
     // Calculate filter order
     float deltaF = (wc2 - wc1) / static_cast<float>(M_PI);
     int order = static_cast<int>((sidelobeAtten - 8) / (2.285 * deltaF * M_PI));
-    order = std::clamp(order, 1, 512);
+    order = std::clamp(order, 1, maxOrder);
     order_ = static_cast<size_t>(order);
 
     size_t len = order + 1;
@@ -283,6 +283,18 @@ float FIRFilter::process(float input) {
     return out;
 }
 
+void FIRFilter::advance(const float* input, size_t count) {
+    if (delay_.empty()) return;
+    while (count > 0) {
+        const size_t part = std::min(count, delay_.size() - idx_);
+        std::copy_n(input, part, delay_.data() + idx_);
+        idx_ += part;
+        if (idx_ == delay_.size()) idx_ = 0;
+        input += part;
+        count -= part;
+    }
+}
+
 void FIRFilter::reset() {
     std::fill(delay_.begin(), delay_.end(), 0.0f);
     idx_ = 0;
@@ -337,17 +349,31 @@ float detectPitch(const float* data, size_t length, float sampleRate, float minF
     return sampleRate / bestPeriod;
 }
 
+static std::vector<float> makePeriodicHannWindow(size_t fftSize) {
+    std::vector<float> window(fftSize);
+    for (size_t i = 0; i < fftSize; ++i) {
+        window[i] = 0.5f * (1.0f - cosf(2.0f * static_cast<float>(M_PI) * i / fftSize));
+    }
+    return window;
+}
+
+static const std::vector<float>& pitchWindowForLength(size_t length) {
+    if (length >= 2048) {
+        static const auto window = makePeriodicHannWindow(2048);
+        return window;
+    }
+    if (length >= 1024) {
+        static const auto window = makePeriodicHannWindow(1024);
+        return window;
+    }
+    static const auto window = makePeriodicHannWindow(512);
+    return window;
+}
+
 // FFT-based pitch detection (more stable than autocorrelation)
 float detectPitchFFT(const float* data, size_t length, float sampleRate, float minFreq, float maxFreq) {
-    // Use power-of-2 FFT size
-    size_t fftSize = 2048;
-    if (length < fftSize) {
-        fftSize = 1024;
-        if (length < fftSize) {
-            fftSize = 512;
-        }
-    }
-
+    const auto& window = pitchWindowForLength(length);
+    const size_t fftSize = window.size();
     FFT fft(fftSize);
     std::vector<float> magnitudes(fftSize / 2);
 
@@ -355,8 +381,7 @@ float detectPitchFFT(const float* data, size_t length, float sampleRate, float m
     std::vector<float> windowed(fftSize, 0.0f);
     size_t copyLen = std::min(length, fftSize);
     for (size_t i = 0; i < copyLen; i++) {
-        float win = 0.5f * (1.0f - cosf(2.0f * static_cast<float>(M_PI) * i / fftSize));
-        windowed[i] = data[i] * win;
+        windowed[i] = data[i] * window[i];
     }
     fft.forward(windowed.data(), magnitudes.data());
 

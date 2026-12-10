@@ -94,7 +94,7 @@ adds missing VST3/CLAP formats (plus AU on macOS) to the existing CMake selectio
 builds the Release installer targets, then validates and stages every product
 in `plugin/dist-installer`. Missing plugins stop packaging. Other cached formats,
 such as Standalone, are preserved. Use the matching host OS for native packaging.
-The Linux AppImage stays app-only; `.deb`, `.rpm`, and `.tar.gz` include plugins.
+The Linux AppImage bundles the desktop app and TUI. The `.deb`, `.rpm`, and `.tar.gz` downloads also include plugins.
 
 Release CI sets `PRISM_PLUGINS_PREBUILT=1` after its separate native build and
 validation steps. In this mode preparation still checks and stages every release
@@ -258,7 +258,7 @@ sh resources/plugins/install-clap.sh
 The CLAP helper defaults to `$HOME/.clap`; `--system` selects `/usr/lib/clap`.
 `--source PATH` overrides the bundled source directory. Environment overrides are
 `PRISM_CLAP_SOURCE_DIR` and `PRISM_CLAP_DEST_DIR`; explicit command-line options win.
-The AppImage is portable app-only and does not install DAW plugins.
+The portable AppImage omits DAW plugins.
 
 ## CLAP build configuration and validation
 

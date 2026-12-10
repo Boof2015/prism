@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -135,7 +135,33 @@ test('macOS package hook copies all CLAP bundles and supports repeated installat
   assert.notEqual(runHook(hook, ['fixture.pkg', apps], env).status, 0)
 })
 
-test('AppImage resources exclude plugins even with CLAP staging present', async () => {
+test('AppImage resources include the Linux TUI and exclude staged plugins', async () => {
   const { default: config } = await import('../electron-builder.appimage.cjs')
   assert.ok(!config.extraResources.some(({ to }) => to === 'plugins/'))
+  assert.deepEqual(config.extraResources.find(({ to }) => to === 'tui/').filter, ['prism-tui'])
+})
+
+test('AppImage launcher selects the frontend and preserves its arguments and exit status', { skip: process.platform === 'win32' }, async (t) => {
+  const { default: config } = await import('../electron-builder.appimage.cjs')
+  const appOutDir = fixture(t)
+  const launcher = join(appOutDir, 'prism')
+  const tui = join(appOutDir, 'resources/tui/prism-tui')
+  for (const executable of [launcher, tui]) {
+    file(executable, '#!/bin/sh\nprintf "%s\\0" "$0" "$@"\nexit 37\n')
+    chmodSync(executable, 0o755)
+  }
+  await config.afterPack({ appOutDir })
+  const gui = join(appOutDir, 'prism-gui')
+  const profile = join(appOutDir, 'Studio Mix.prsm')
+  for (const [args, expected] of [
+    [[], [gui]],
+    [[profile], [gui, profile]],
+    [[profile, '--tui'], [gui, profile, '--tui']],
+    [['--tui'], [tui]],
+    [['--tui', '--profile', 'Studio Mix', '--theme', 'A * B'], [tui, '--profile', 'Studio Mix', '--theme', 'A * B']],
+  ]) {
+    const result = spawnSync(launcher, args, { encoding: 'utf8' })
+    assert.equal(result.status, 37, result.stderr)
+    assert.deepEqual(result.stdout.split('\0'), [...expected, ''])
+  }
 })

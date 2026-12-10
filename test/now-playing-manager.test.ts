@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -140,12 +140,14 @@ async function createHarness(options?: {
   astraState?: Partial<NowPlayingProviderState>
   spotifyState?: Partial<NowPlayingProviderState>
   tidalState?: Partial<NowPlayingProviderState>
+  genericState?: Partial<NowPlayingProviderState>
 }): Promise<{
   astra: StubProviderService<'astra'>
   cleanup: () => Promise<void>
   manager: NowPlayingManager
   spotify: StubProviderService<'spotify'>
   tidal: StubProviderService<'tidal'>
+  generic: StubProviderService<'generic'>
   localStatePath: string
 }> {
   const rootDir = await mkdtemp(join(tmpdir(), 'prism-now-playing-manager-'))
@@ -174,15 +176,17 @@ async function createHarness(options?: {
     publicConfig: {},
     providerState: createProviderState('tidal', options?.tidalState),
   })
+  const generic = new StubProviderService('generic', { publicConfig: {}, providerState: createProviderState('generic', { available: false, ...options?.genericState }) })
   const localStatePath = join(rootDir, 'now-playing-state.json')
   return {
     tidal,
+    generic,
     localStatePath,
     astra,
     cleanup: () => rm(rootDir, { recursive: true, force: true }),
     manager: new NowPlayingManager({
       localStatePath: join(rootDir, 'now-playing-state.json'),
-      providerServices: [astra, spotify, tidal],
+      providerServices: [astra, spotify, tidal, generic],
     }),
     spotify,
   }
@@ -222,7 +226,7 @@ test('config window activates every provider until destroyed and can be reopened
     config.emit('hide')
     config.emit('show')
     await setImmediate()
-    for (const provider of [harness.astra, harness.spotify, harness.tidal]) {
+    for (const provider of [harness.astra, harness.spotify, harness.tidal, harness.generic]) {
       assert.deepEqual(provider.consumerCalls, [
         { consumerId: 1, active: true },
         { consumerId: 101, active: true },
@@ -236,7 +240,7 @@ test('config window activates every provider until destroyed and can be reopened
     reopened.destroy()
     await setImmediate()
 
-    for (const provider of [harness.astra, harness.spotify, harness.tidal]) {
+    for (const provider of [harness.astra, harness.spotify, harness.tidal, harness.generic]) {
       assert.deepEqual(provider.consumerCalls, [
         { consumerId: 1, active: true },
         { consumerId: 101, active: true },
@@ -317,7 +321,7 @@ test('manager starts in onboarding mode until a supported provider is configured
     await harness.manager.initialize()
 
     const state = harness.manager.getState()
-    assert.deepEqual(state.providerPriority, ['astra', 'spotify', 'tidal'])
+    assert.deepEqual(state.providerPriority, ['astra', 'spotify', 'tidal', 'generic'])
     assert.equal(state.hasConfiguredProvider, false)
     assert.equal(state.onboardingRequired, true)
     assert.equal(state.activeProviderId, null)
@@ -486,7 +490,7 @@ test('TIDAL participates in priority, configuration, lifecycle, retry and contro
   try {
     await harness.manager.initialize()
     assert.equal(harness.manager.getState().activeProviderId, 'spotify')
-    await harness.manager.setProviderPriority(['tidal', 'spotify', 'astra'])
+    await harness.manager.setProviderPriority(['tidal', 'spotify', 'astra', 'generic'])
     assert.equal(harness.manager.getState().activeProviderId, 'tidal')
     assert.equal(harness.manager.getState().onboardingRequired, false)
     await harness.manager.setConsumerActive(99, true)
@@ -500,7 +504,7 @@ test('TIDAL participates in priority, configuration, lifecycle, retry and contro
     assert.deepEqual(harness.spotify.controlCalls, [])
     const restored = new NowPlayingManager({ localStatePath: harness.localStatePath, providerServices: [harness.tidal] })
     await restored.initialize()
-    assert.deepEqual(restored.getState().providerPriority, ['tidal', 'spotify', 'astra'])
+    assert.deepEqual(restored.getState().providerPriority, ['tidal', 'spotify', 'astra', 'generic'])
     harness.tidal.providerState.supportsTransportControls = false
     await assert.rejects(harness.manager.sendControl('pause'), /controls are unavailable/)
     harness.tidal.providerState.snapshot = null
@@ -509,4 +513,69 @@ test('TIDAL participates in priority, configuration, lifecycle, retry and contro
     await harness.manager.dispose()
     assert.equal(harness.tidal.disposeCalls, 1)
   } finally { await harness.cleanup() }
+})
+
+const genericActive: Partial<NowPlayingProviderState> = {
+  available: true, isConfigured: true, supportsTransportControls: true, supportedControls: ['play', 'pause'],
+  sourceApp: { id: 'vlc', name: 'VLC' }, connectionState: 'connected',
+  snapshot: { playbackState: 'playing', currentTime: 3, duration: 0, queueLength: 0,
+    outputDeviceLabel: null, visualizerLineColor: '#fff', updatedAt: 100,
+    currentTrack: { id: 'generic:track', title: 'Generic track', artist: '', album: '', isFavorite: false, artworkDataUrl: null } },
+}
+
+test('legacy priority is preserved, Other players is appended, and a new order survives restart', async () => {
+  const harness = await createHarness({ genericState: genericActive })
+  try {
+    await writeFile(harness.localStatePath, JSON.stringify({ providerPriority: ['tidal', 'astra', 'spotify'] }))
+    await harness.manager.initialize()
+    assert.deepEqual(harness.manager.getState().providerPriority, ['tidal', 'astra', 'spotify', 'generic'])
+    await harness.manager.setProviderPriority(['generic', 'tidal', 'generic', 'invalid', 'astra'])
+    const expected = ['generic', 'tidal', 'astra', 'spotify']
+    assert.deepEqual(harness.manager.getState().providerPriority, expected)
+    const restored = new NowPlayingManager({ localStatePath: harness.localStatePath, providerServices: [harness.generic] })
+    await restored.initialize()
+    assert.deepEqual(restored.getState().providerPriority, expected)
+    assert.equal(restored.getState().activeProviderId, 'generic')
+    await restored.dispose()
+  } finally { await harness.manager.dispose(); await harness.cleanup() }
+})
+
+test('Other players competes with every provider by playback status and saved priority', async () => {
+  const harness = await createHarness({ astraState: genericActive, spotifyState: genericActive,
+    tidalState: genericActive, genericState: genericActive })
+  try {
+    await harness.manager.initialize()
+    for (const id of ['astra', 'spotify', 'tidal'] as const) {
+      await harness.manager.setProviderPriority([id, 'generic'])
+      assert.equal(harness.manager.getState().activeProviderId, id)
+      await harness.manager.setProviderPriority(['generic', id])
+      assert.equal(harness.manager.getState().activeProviderId, 'generic')
+    }
+    harness.generic.providerState.snapshot = { ...genericActive.snapshot!, playbackState: 'paused' }
+    assert.equal(harness.manager.getState().activeProviderId, 'tidal')
+    for (const service of [harness.astra, harness.spotify, harness.tidal]) {
+      service.providerState.snapshot = { ...genericActive.snapshot!, playbackState: 'paused' }
+    }
+    assert.equal(harness.manager.getState().activeProviderId, 'generic')
+    harness.generic.providerState.snapshot = null
+    assert.equal(harness.manager.getState().activeProviderId, 'tidal')
+  } finally { await harness.manager.dispose(); await harness.cleanup() }
+})
+
+test('Other players enables onboarding, obeys per-command capabilities, and clones source data', async () => {
+  const harness = await createHarness({ genericState: genericActive })
+  try {
+    await harness.manager.initialize()
+    assert.equal(harness.manager.getState().onboardingRequired, false)
+    const state = harness.manager.getState()
+    state.providers.generic.supportedControls!.push('next')
+    state.providers.generic.sourceApp!.name = 'Changed'
+    assert.equal(harness.manager.getState().providers.generic.sourceApp?.name, 'VLC')
+    await assert.rejects(harness.manager.sendControl('next'), /controls are unavailable/)
+    await harness.manager.sendControl('pause')
+    await harness.manager.retryProvider('generic')
+    assert.deepEqual(harness.generic.controlCalls, ['pause'])
+    assert.equal(harness.generic.retryCalls, 1)
+    assert.deepEqual(harness.spotify.controlCalls, [])
+  } finally { await harness.manager.dispose(); await harness.cleanup() }
 })

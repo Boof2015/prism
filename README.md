@@ -253,7 +253,7 @@ CLAP requires a DAW that supports CLAP; see [plugin build and validation notes](
 The plugins ship alongside Prism. The Windows installer offers separate VST3 and
 CLAP checkboxes, both enabled by default. The macOS package installs VST3, AU, and
 CLAP; Linux deb/rpm packages install VST3 and CLAP. Archives support manual plugin
-installation; the Linux AppImage remains app-only. See [installation instructions](plugin/README.md).
+installation. The Linux AppImage omits DAW plugins. See [installation instructions](plugin/README.md).
 
 ## Terminal UI
 
@@ -273,6 +273,15 @@ prism-tui --theme <name>
 prism-tui --help
 ```
 
+From a Linux AppImage, pass `--tui` first and follow it with any of the same options.
+Use your downloaded filename in place of `Prism.AppImage`.
+
+```bash
+./Prism.AppImage --tui
+./Prism.AppImage --tui --list-outputs
+./Prism.AppImage --tui --profile "Studio Mix"
+```
+
 Profiles and `.iro` themes can be used from the TUI as well, and output devices can be changed without leaving it.
 
 `prism-tui --help` lists the available controls and launch options.
@@ -287,7 +296,7 @@ Profiles are stored as `.prsm` files and can be shared with other Prism users.
 
 ## Themes
 
-Prism's interface is themeable through editable `.iro` files.
+Prism's interface is themeable through editable `.iro` files. You can also make themes using the [Prism theme editor](https://astramusic.dev/prism/editor).
 
 Themes control the colors used throughout the application and its scopes. You can edit your own, drop them into the `Prism Themes` folder, or download themes made by the community.
 
@@ -301,7 +310,17 @@ Prism also includes chroma-key-friendly themes for using scopes as overlays in O
 
 Prebuilt versions of Prism for Windows, macOS, and Linux are available on the [Releases](https://github.com/Boof2015/prism/releases) page.
 
-Installable packages include the desktop application and the components supported by that package, including DAW plugins and `prism-tui` where applicable.
+| System | Architecture in the filename | Downloads |
+| --- | --- | --- |
+| Intel Mac | `x64` | PKG installer or ZIP |
+| Apple Silicon Mac | `arm64` | PKG installer or ZIP |
+| Linux on Intel or AMD | `x64`, `x86_64`, or `amd64` | AppImage, DEB, RPM, or tar.gz |
+| Linux on 64-bit ARM | `arm64` or `aarch64` | AppImage, DEB, RPM, or tar.gz |
+| Windows on Intel or AMD | x64 | Setup installer or portable EXE |
+
+On macOS, the PKG installs the DAW plugins and exposes `prism-tui` on your PATH. The ZIP contains the same components inside Prism.app. Native output-device capture requires macOS 14.2 or later.
+
+On Linux, the AppImage bundles the desktop app and TUI in one file. Launch it normally for the desktop app or run it with `--tui` for the native terminal interface. Updating the AppImage updates both. Choose the DEB, RPM, or tar.gz if you also want the VST3 and CLAP plugins.
 
 On Windows, the NSIS installer adds `prism-tui` to the machine `PATH`. Open a new terminal after installation so it inherits the updated environment. The portable Windows package does not modify `PATH`.
 
@@ -326,6 +345,8 @@ npm install
 ```
 
 The `postinstall` script compiles the native C++ module for your platform.
+
+To package an AppImage on ARM64 Linux, install `squashfs-tools` for its native `mksquashfs` executable.
 
 Use `npm run rebuild:native` to rebuild it for the installed Electron version
 before running the desktop app. `npm run build:native` builds for your current
@@ -357,11 +378,23 @@ npm run test:lufsmeter-ebu -- /path/to/extracted-ebu-loudness-test-set
 
 The TUI build downloads the pinned FTXUI source through CMake. Linux also requires the PulseAudio development package.
 
-`npm run build:plugins` compiles the DAW plugins locally. `npm run install:plugins` copies the built files, requesting Windows UAC only for the protected copy; macOS/Linux default to user plugin folders. `npm run dist` builds and stages the complete plugin set before packaging on the current OS (the Linux AppImage remains app-only). See [`plugin/README.md`](plugin/README.md) for prerequisites and options.
+`npm run build:plugins` compiles the DAW plugins locally. `npm run install:plugins` copies the built files, requesting Windows UAC only for the protected copy; macOS/Linux default to user plugin folders. `npm run dist` builds the distribution for the current OS, including the complete plugin set for installers. `npm run dist:linux:appimage` packages the desktop app and TUI without building plugins. See [`plugin/README.md`](plugin/README.md) for prerequisites and options.
 
-## Astra Integration
+## Now Playing
+
+Prism can show track information from Astra, Spotify, TIDAL, and **Other players**. Drag their rows in **Now Playing** settings to set priority. Playing sources take precedence over paused sources; the saved order decides between sources with the same playback priority. Existing saved orders are preserved, with Other players appended last.
+
+**Other players** automatically reads apps and browser sessions exposed through system media information, without account setup. Astra, Spotify, and TIDAL desktop apps use their dedicated entries. Windows and Linux support the playback commands advertised by the selected player. On Linux, Prism needs `gdbus`, access to the desktop session bus, and players with MPRIS support.
+
+On macOS, Other players shows metadata for the current system Now Playing app, including artwork and progress when supplied. Playback controls remain in the source app. This uses the same macOS media reader as TIDAL and depends on OS compatibility; when a dedicated app owns system Now Playing, Other players is idle. Players that do not publish OS media sessions cannot be discovered. Use **Retry** after restoring system media access.
+
+### Astra Integration
 
 Prism can optionally connect to [Astra](https://github.com/Boof2015/astra) through its local API to show currently playing music, cover art, track information, and playback controls alongside your scopes.
+
+In Astra, open **Settings → Integrations → Local API**, enable the API, and copy its endpoint and API key. In Prism’s **Now Playing** settings, expand **Astra**, paste the endpoint into **API URL** and the key into **API Token**, then save. The full copied link (including `/v2/capabilities`) works directly; a server address such as `http://127.0.0.1:38401` also works. Previously saved endpoint links are normalized automatically.
+
+Prism uses API v2 when available and automatically falls back to v1 for older Astra releases. Enable playback controls in Astra’s Local API settings to use Prism’s transport buttons; v2 connections with observation permission alone still show track information and artwork. API tokens are stored securely.
 
 Prism does not require Astra and works as a standalone application.
 

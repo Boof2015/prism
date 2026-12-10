@@ -34,5 +34,7 @@ void RegisterWindowsMedia(Napi::Env env, Napi::Object exports) {
     mediaExports.Set("sendSpotifyControl", Napi::Function::New(env, SendControl));
     mediaExports.Set("getTidalPlaybackState", Napi::Function::New(env, GetPlaybackState));
     mediaExports.Set("sendTidalControl", Napi::Function::New(env, SendControl));
+    mediaExports.Set("getGenericPlaybackState", Napi::Function::New(env, GetPlaybackState));
+    mediaExports.Set("sendGenericControl", Napi::Function::New(env, SendControl));
     exports.Set("windowsMedia", mediaExports);
 }

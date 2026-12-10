@@ -15,11 +15,13 @@ export function LocalNowPlayingProviderDetails({ providerId, provider, platform,
   return (
     <div className="now-playing-config__provider-body">
       <div className="now-playing-config__provider-body-copy">{definition.description}</div>
-      <div className="settings-info-text">{getLocalProviderCopy(platform, providerId)}</div>
+      {providerId !== 'generic' && (
+        <div className="settings-info-text">{getLocalProviderCopy(platform, providerId)}</div>
+      )}
       <div className="settings-inline-actions now-playing-config__provider-actions">
         <button
           type="button"
-          className="settings-chip"
+          className="settings-action is-quiet"
           onClick={() => {
             void retryProvider(providerId).catch((error: unknown) => {
               onError(error instanceof Error ? error.message : `Could not reconnect to ${definition.label}.`)

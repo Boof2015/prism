@@ -59,6 +59,9 @@ html[data-window-mode='dialog'] #root {
   font-size: 11px;
 }
 
+.dialog-filename { display: flex; align-items: center; gap: 4px; }
+.dialog-filename .dialog-input { flex: 1; min-width: 0; }
+
 .dialog-input {
   flex: none;
   margin-top: 4px;
@@ -146,6 +149,71 @@ html[data-window-mode='dialog'] #root {
 .dialog-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.dialog-window--theme-import {
+  background: linear-gradient(var(--panel-surface) 0 0), light-dark(#fff, #15171b);
+}
+
+.dialog-window--theme-import .dialog-copy { gap: 6px; padding: 17px 18px 0; }
+.dialog-window--theme-import .dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialog-window--theme-import .dialog-title { font-size: 15px; }
+.dialog-swatches {
+  display: flex;
+  flex: none;
+  border: 1px solid var(--panel-outline-strong);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.dialog-swatches span { width: 13px; height: 13px; }
+.dialog-swatches span + span { border-inline-start: 1px solid var(--panel-outline); }
+
+.dialog-window--theme-import label {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.dialog-window--theme-import .dialog-filename {
+  gap: 0;
+  padding-inline-end: 9px;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+}
+.dialog-window--theme-import .dialog-filename:focus-within {
+  border-color: var(--accent);
+}
+.dialog-window--theme-import .dialog-input {
+  height: 32px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.dialog-window--theme-import .dialog-filename span {
+  font: 11px 'JetBrains Mono', monospace;
+  color: var(--text-secondary);
+}
+.dialog-window--theme-import .dialog-buttons { padding: 14px 18px 16px; }
+.dialog-window--theme-import .dialog-btn--primary {
+  border-color: transparent;
+  color: light-dark(#fff, #15171b);
+  background: light-dark(#292c32, #e6e8ec);
+}
+.dialog-window--theme-import .dialog-btn--primary:hover:not(:disabled) {
+  background: light-dark(#41454d, #fff);
+}
+.dialog-window--theme-import .dialog-btn:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: -2px;
+  box-shadow: none;
+  border-color: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

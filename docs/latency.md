@@ -227,3 +227,7 @@ creates a fresh `benchmark-results/` directory with the report and raw records.
 `npm run bench:latency -- --quick` is a short diagnostic check, not a replacement
 for the full suite. Comparisons need the same machine, display, audio device,
 window dimensions, and scope settings.
+
+## Native capture polling on 0.5.0
+
+A separate Mac study measures how polling and native data-ready notifications affect whole-app CPU, idle wakeups, per-scope drawing, and Chromium-reported presentation. [Native capture polling comparison](benchmarks/2026-11-27-native-polling/README.md)

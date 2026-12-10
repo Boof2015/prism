@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { WindowDockingSnapshot } from '../types/windowDocking'
+import type { MainWindowSettingsLayout, MainWindowSettingsRequest } from '../types/mainWindowSettings'
 import type { SpectrumReferenceImportState } from '../types/spectrumReference'
 import type { AppBuildInfo } from '../types/appBuildInfo'
 import type { AudioClipDragPayload } from '../types/audioClip'
@@ -205,6 +206,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   revealProfilesFolder: () => ipcRenderer.invoke('profiles:reveal-folder') as Promise<void>,
   migrateLegacyProfiles: (payload: LegacyProfileMigrationPayload) => ipcRenderer.invoke('profiles:migrate-legacy', payload) as Promise<LegacyProfileMigrationResult>,
   getThemeSnapshot: () => ipcRenderer.invoke('themes:get-snapshot') as Promise<ThemeLibrarySnapshot>,
+  onExternalThemeActivated: (callback: (snapshot: ThemeLibrarySnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: ThemeLibrarySnapshot) => callback(snapshot)
+    ipcRenderer.on('themes:external-activated', handler)
+    return () => ipcRenderer.removeListener('themes:external-activated', handler)
+  },
   loadTheme: (id: string) => ipcRenderer.invoke('themes:load', id) as Promise<ThemeLibrarySnapshot>,
   renameTheme: (id: string, name: string) => ipcRenderer.invoke('themes:rename', id, name) as Promise<ThemeLibrarySnapshot>,
   deleteTheme: (id: string) => ipcRenderer.invoke('themes:delete', id) as Promise<ThemeLibrarySnapshot>,
@@ -220,6 +226,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   expandSettings: (panelHeight: number) => ipcRenderer.send('window:expand-settings', panelHeight),
   collapseSettings: (panelHeight: number) => ipcRenderer.send('window:collapse-settings', panelHeight),
   setSettingsHeight: (panelHeight: number) => ipcRenderer.send('window:set-settings-height', panelHeight),
+  setMainSettingsLayout: (request: MainWindowSettingsRequest): void => ipcRenderer.send('window:set-main-settings-layout', request),
+  onMainSettingsLayout: (callback: (layout: MainWindowSettingsLayout) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, layout: MainWindowSettingsLayout): void => callback(layout)
+    ipcRenderer.on('window:settings-layout', handler)
+    return () => ipcRenderer.removeListener('window:settings-layout', handler)
+  },
   notifyRendererReady: () => ipcRenderer.send('renderer:ready'),
   respondToCloseRequest: (shouldClose: boolean) => ipcRenderer.send('window:close-response', shouldClose),
   openProfileMenu: (request: ProfileMenuRequest) => ipcRenderer.send('profile-menu:open', request),

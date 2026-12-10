@@ -5,11 +5,12 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $packageJson = Get-Content -LiteralPath (Join-Path $repoRoot 'package.json') -Raw | ConvertFrom-Json
 $productName = [string]$packageJson.build.productName
 $version = [string]$packageJson.version
+$installerBase = "$($packageJson.name)-$version-windows-x64"
 $outputDirectory = Join-Path $repoRoot ([string]$packageJson.build.directories.output)
 
 $outputFiles = @(
-  (Join-Path $outputDirectory "$productName Setup $version.exe"),
-  (Join-Path $outputDirectory "$productName $version.exe"),
+  (Join-Path $outputDirectory "$installerBase-setup.exe"),
+  (Join-Path $outputDirectory "$installerBase-portable.exe"),
   (Join-Path $outputDirectory "win-unpacked\$productName.exe")
 )
 $lockedFiles = New-Object Collections.Generic.List[string]
