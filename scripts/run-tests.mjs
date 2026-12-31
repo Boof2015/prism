@@ -8,6 +8,7 @@ const testScripts = [
   'test:astra',
   'test:capture-support',
   'test:capture-channel-selection-native',
+  'test:equalizer-apo-native',
   'test:daw-bridge',
   'test:spotify-provider',
   'test:tidal-provider',

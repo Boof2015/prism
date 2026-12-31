@@ -2568,6 +2568,7 @@ int runInteractive(std::unique_ptr<Prism::Capture::SystemAudioCapture> capture,
                 return next;
             };
             auto pipeline = makePipeline(started.sampleRate);
+            capture->setEqualizerUndo(appliedSettings.undoEqualizer);
             Prism::Capture::StartResult activeStarted = started;
             std::string activeRequestedDeviceId = requestedDeviceId;
             uint64_t handledOutputSwitchSerial = 0;
@@ -2638,6 +2639,7 @@ int runInteractive(std::unique_ptr<Prism::Capture::SystemAudioCapture> capture,
                             appliedSettings.terminalCompatibility);
                     applyWaterfallSettings(*pipeline, requestedSettings);
                     pipeline->setInputTrimDb(requestedSettings.inputTrimDb);
+                    capture->setEqualizerUndo(requestedSettings.undoEqualizer);
                     pipeline->setSpectrumTilt(
                         requestedSettings.spectrumTiltDbPerOctave);
                     pipeline->setOscilloscopePitchLock(

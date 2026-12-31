@@ -8100,6 +8100,51 @@ test('NativePolledCaptureBackend forwards all drained chunks, respects hidden-do
   }
 })
 
+test('NativePolledCaptureBackend applies the equalizer preference and reports status changes once', async () => {
+  const timers = installFakeTimeouts()
+  try {
+    const { NativePolledCaptureBackend } = await import('../src/renderer/audio/AudioCapture')
+    const calls: unknown[] = []
+    let equalizerRevision = 4
+    const equalizer = { active: true, undone: true, problems: ['VST plugin cannot be undone.'] }
+    const nativeModule = {
+      getSupport: () => ({ available: true, reason: null }),
+      start: () => { calls.push('start'); return { sampleRate: 48000, channelCount: 2, sourceChannelCount: 2, deviceId: 'device', deviceLabel: 'Device' } },
+      setEqualizerUndo: (enabled: boolean) => { calls.push(enabled) },
+      getEqualizerStatus: () => { calls.push('status'); return equalizer },
+      stop: () => {},
+      drain: () => ({ chunks: [], overwriteCount: 0, queueDepth: 0, equalizerRevision }),
+      nowMilliseconds: () => 0,
+    }
+    class TestNativeBackend extends NativePolledCaptureBackend {
+      readonly kind = 'native-windows' as const
+      protected getNativeCaptureModule() { return nativeModule }
+      protected listNativeSources() { return [] }
+      protected getBackendLabel(): string { return 'Test Native' }
+    }
+    const backend = new TestNativeBackend({ kind: 'native-windows', available: true, reason: null })
+    let changes = 0
+    backend.subscribeStatus(() => { changes += 1 })
+    await backend.start({ undoEqualizer: false })
+    // The preference has to be in place before the first packet arrives.
+    assert.deepEqual(calls, [false, 'start'])
+    assert.equal(backend.getStatus().equalizer, null)
+    timers.runNext()
+    timers.runNext()
+    assert.equal(changes, 1)
+    assert.deepEqual(backend.getStatus().equalizer, equalizer)
+    equalizerRevision += 1
+    timers.runNext()
+    assert.equal(changes, 2)
+    backend.setUndoEqualizer(true)
+    assert.deepEqual(calls, [false, 'start', 'status', 'status', true])
+    await backend.stop()
+    assert.equal(backend.getStatus().equalizer, null)
+  } finally {
+    timers.restore()
+  }
+})
+
 test('NativePolledCaptureBackend trims stale backlog to the newest live slice when catch-up mode is enabled', async () => {
   const timers = installFakeTimeouts()
 

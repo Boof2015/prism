@@ -152,6 +152,7 @@ Spectrum settings have General and Reference tabs. Matching requires at least on
 
 * Native CoreAudio system-output capture on macOS using Audio Hardware Taps
 * Native WASAPI loopback capture on Windows
+* Undoes [Equalizer APO](docs/equalizer-apo.md) on Windows: Prism reads its configuration, follows edits live, and filters the recording back to the audio before the equalizer, without added latency
 * Native PulseAudio monitor-source capture on Linux
 * Linux capture handles U8, 16-bit, 24-bit, 32-bit integer, and 32-bit floating-point PulseAudio formats before normalizing them for analysis
 * Microphone and interface inputs use a separate low-latency AudioWorklet capture path
@@ -187,6 +188,7 @@ Spectrum settings have General and Reference tabs. Matching requires at least on
 * Compatibility mode uses 256-color output at up to 60 FPS
 * Safe mode uses basic ANSI colors and caps rendering at 30 FPS
 * Supports live output-device switching
+* Undoes Equalizer APO on Windows, like the desktop app
 * Supports input trim before every analyzer
 * Includes pitch locking, vectorscope modes, calibrated VU reference levels, spectrogram reassignment modes, mono/stereo waveform views, and multiband analysis
 * Reads Prism .iro themes and has its own shareable profile/customization system
@@ -207,6 +209,8 @@ Spectrum settings have General and Reference tabs. Matching requires at least on
 Prism can capture system output directly through CoreAudio on macOS, WASAPI on Windows, and PulseAudio on Linux. It can also switch to an input device when you want to analyze a microphone, interface, or line input.
 
 No virtual audio cable is required for normal system capture.
+
+On Windows, Prism recognizes Equalizer APO on the captured output and shows the audio as it was before headphone or room correction. Turn off Undo EQ under Settings → Audio to see the corrected signal instead. See [what can be undone](docs/equalizer-apo.md).
 
 The default rack measured [around 7 ms median capture-to-render latency](docs/latency.md) on an M5 Pro at 120 FPS.
 

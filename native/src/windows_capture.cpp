@@ -4,6 +4,7 @@
 #include "system_audio_capture.h"
 #include "device_input_capture_adapter.h"
 #include "capture_channel_selection.h"
+#include "equalizer_apo_monitor.h"
 
 #if defined(_WIN32)
 
@@ -630,6 +631,14 @@ public:
         stopInternal();
     }
 
+    void setEqualizerUndo(bool enabled) override {
+        equalizerMonitor_.setEnabled(enabled);
+    }
+
+    Prism::Capture::EqualizerStatus equalizerStatus() const override {
+        return equalizerMonitor_.status();
+    }
+
     Prism::Capture::DrainResult drain(size_t maxChunks) override {
         const size_t drainLimit =
             maxChunks == 0 ? kDefaultDrainChunkLimit : std::min(maxChunks, kMaxQueuedChunks);
@@ -645,6 +654,7 @@ public:
             }
             result.queueDepth = chunkQueue_.size();
         }
+        result.equalizerRevision = equalizerMonitor_.revision();
         result.chunks.reserve(drained.size());
         while (!drained.empty()) {
             auto chunk = std::move(drained.front());
@@ -873,6 +883,42 @@ private:
             static_cast<double>(format.sampleRate),
             std::max<UINT32>(1, format.channels));
 
+        // Shared-mode mixes are 32-bit float; anything else is delivered as recorded.
+        const bool canUndoEqualizer = !input_ && format.pcm.encoding == Prism::Capture::SampleEncoding::Float
+            && format.pcm.bitsPerChannel == 32;
+        if (canUndoEqualizer) {
+            equalizerMonitor_.start(device.Get(), format.sampleRate, format.channels, format.channelMask);
+        }
+
+        // Turns one packet, or silence when data is null, into a routed chunk.
+        std::vector<float> undone;
+        const auto makeChunk = [&](const BYTE* data, UINT32 frames) {
+            CapturedChunk chunk;
+            chunk.channelCount = format.channels > 1 ? 2u : 1u;
+            chunk.capturedAtMilliseconds = monotonicMilliseconds();
+            chunk.left.resize(frames);
+            chunk.right.resize(frames);
+            chunk.sourceChannelPeaks.resize(format.channels);
+            Prism::Capture::ChannelRouting routing;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                routing = routing_;
+            }
+            const size_t byteLength = static_cast<size_t>(frames) * format.bytesPerFrame;
+            if (canUndoEqualizer && equalizerUndo_.running()) {
+                undone.assign(static_cast<size_t>(frames) * format.channels, 0.0f);
+                if (data != nullptr) std::memcpy(undone.data(), data, byteLength);
+                equalizerUndo_.process(undone.data(), frames);
+                data = reinterpret_cast<const BYTE*>(undone.data());
+            }
+            const Prism::Capture::PCMBufferView buffer{data, byteLength, format.channels};
+            Prism::Capture::selectStereoChannels(&buffer, 1, format.pcm, frames,
+                format.channels, routing.left, routing.right, chunk.left.data(), chunk.right.data());
+            Prism::Capture::measureSourceChannelPeaks(&buffer, 1, format.pcm, frames,
+                format.channels, chunk.sourceChannelPeaks.data());
+            return chunk;
+        };
+
         DWORD taskIndex = 0;
         HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Audio", &taskIndex);
 
@@ -894,26 +940,8 @@ private:
                 }
 
                 if (framesToRead > 0) {
-                    CapturedChunk chunk;
-                    chunk.channelCount = format.channels > 1 ? 2u : 1u;
-                    chunk.capturedAtMilliseconds = monotonicMilliseconds();
-                    chunk.left.resize(framesToRead);
-                    chunk.right.resize(framesToRead);
-
-                    chunk.sourceChannelPeaks.resize(format.channels);
-                    Prism::Capture::ChannelRouting routing;
-                    {
-                        std::lock_guard<std::mutex> lock(stateMutex_);
-                        routing = routing_;
-                    }
-                    const Prism::Capture::PCMBufferView buffer{
-                        (flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0 ? data : nullptr,
-                        static_cast<size_t>(framesToRead) * format.bytesPerFrame, format.channels};
-                    Prism::Capture::selectStereoChannels(&buffer, 1, format.pcm, framesToRead,
-                        format.channels, routing.left, routing.right, chunk.left.data(), chunk.right.data());
-                    Prism::Capture::measureSourceChannelPeaks(&buffer, 1, format.pcm, framesToRead,
-                        format.channels, chunk.sourceChannelPeaks.data());
-
+                    CapturedChunk chunk = makeChunk(
+                        (flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0 ? data : nullptr, framesToRead);
                     lastChunkPushedAtMs = chunk.capturedAtMilliseconds;
                     lastRealPacketAtMs = chunk.capturedAtMilliseconds;
                     pushChunk(std::move(chunk));
@@ -943,12 +971,8 @@ private:
                             static_cast<UINT32>(
                                 sinceLastChunkMs *
                                 static_cast<double>(format.sampleRate) / 1000.0)));
-                    CapturedChunk silentChunk;
-                    silentChunk.channelCount = format.channels > 1 ? 2u : 1u;
-                    silentChunk.sourceChannelPeaks.assign(format.channels, 0.0f);
+                    CapturedChunk silentChunk = makeChunk(nullptr, silenceFrames);
                     silentChunk.capturedAtMilliseconds = nowMs;
-                    silentChunk.left.assign(silenceFrames, 0.0f);
-                    silentChunk.right.assign(silenceFrames, 0.0f);
                     lastChunkPushedAtMs = nowMs;
                     pushChunk(std::move(silentChunk));
                 }
@@ -965,6 +989,7 @@ private:
 
         audioClient->Stop();
         CoTaskMemFree(mixFormat);
+        equalizerMonitor_.stop();
 
         std::lock_guard<std::mutex> lock(stateMutex_);
         active_ = false;
@@ -1023,6 +1048,8 @@ private:
     }
 
     const bool input_;
+    Prism::Capture::EqualizerUndo equalizerUndo_;
+    Prism::Capture::EqualizerApoMonitor equalizerMonitor_{equalizerUndo_};
     Prism::Capture::ChannelRouting routing_;
     std::mutex stateMutex_;
     std::condition_variable startCondition_;

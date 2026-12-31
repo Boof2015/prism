@@ -584,7 +584,7 @@ void testSettingsModelAndPersistence() {
     const auto pages = Prism::Tui::settingsPages();
     require(pages.size() == 10 &&
         Prism::Tui::settingsForPage(Prism::Tui::SettingsPage::Appearance).size() == 2 &&
-        Prism::Tui::settingsForPage(Prism::Tui::SettingsPage::General).size() == 2,
+        Prism::Tui::settingsForPage(Prism::Tui::SettingsPage::General).size() == 3,
         "settings should expose shallow category pages");
     Prism::Tui::TuiSettings adjusted;
     require(Prism::Tui::adjustSetting(
@@ -665,6 +665,13 @@ void testSettingsModelAndPersistence() {
         adjusted, Prism::Tui::SettingId::InputTrim) &&
         adjusted.inputTrimDb == 0.0f,
         "individual settings should reset to defaults");
+    require(adjusted.undoEqualizer &&
+        Prism::Tui::adjustSetting(
+            adjusted, Prism::Tui::SettingId::UndoEqualizer, 1) &&
+        !adjusted.undoEqualizer &&
+        !Prism::Tui::parseSettingsText(
+            Prism::Tui::serializeSettingsText(adjusted)).undoEqualizer,
+        "undoing the equalizer should be on by default and stay off once disabled");
 
     const auto settingsPath = std::filesystem::temp_directory_path() /
         "prism-tui-settings-test.conf";
@@ -757,6 +764,7 @@ void testProfileLibrary() {
 
     Prism::Tui::TuiSettings differentRefresh = settings;
     differentRefresh.refreshRate = 60;
+    differentRefresh.undoEqualizer = false;
     differentRefresh.terminalCompatibility =
         Prism::Tui::TerminalCompatibilityMode::Modern;
     require(Prism::Tui::profileSettingsEqual(settings, differentRefresh),
@@ -766,6 +774,7 @@ void testProfileLibrary() {
     require(applied.refreshRate == 60 &&
         applied.terminalCompatibility ==
             Prism::Tui::TerminalCompatibilityMode::Modern &&
+        !applied.undoEqualizer &&
         applied.inputTrimDb == 4.0f,
         "loading a profile should preserve terminal runtime settings while applying trim");
 

@@ -21,6 +21,7 @@
     "test:linux-capture": "node --test test/linux-capture-integration.test.mjs",
     "test:capture-support": "node scripts/run-capture-support-tests.mjs",
     "test:capture-channel-selection-native": "node --test test/capture-channel-selection-native.test.mjs",
+    "test:equalizer-apo-native": "node --test test/equalizer-apo-native.test.mjs",
     "test:daw-bridge": "node scripts/run-daw-bridge-tests.mjs",
     "test:spotify-provider": "node scripts/run-mac-spotify-provider-tests.mjs",
     "test:generic-provider": "node scripts/run-generic-media-provider-tests.mjs",

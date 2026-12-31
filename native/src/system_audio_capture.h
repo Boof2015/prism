@@ -50,10 +50,19 @@ struct AudioChunk {
     std::vector<float> sourceChannelPeaks;
 };
 
+// A system-wide equalizer in the path of the captured output.
+struct EqualizerStatus {
+    bool active = false;                 // it changes the captured audio
+    bool undone = false;                 // chunks hold the audio as it was before, except for:
+    std::vector<std::string> problems;
+    uint64_t revision = 0;               // changes along with the other fields
+};
+
 struct DrainResult {
     std::vector<AudioChunk> chunks;
     uint64_t overwriteCount = 0;
     size_t queueDepth = 0;
+    uint64_t equalizerRevision = 0;
 };
 
 class SystemAudioCapture {
@@ -68,6 +77,10 @@ public:
     virtual ChannelRouting setChannelRouting(uint32_t left, uint32_t right) {
         return {left, right};
     }
+    // Whether to deliver audio from before a system-wide equalizer. On unless switched off;
+    // backends that cannot detect one ignore it.
+    virtual void setEqualizerUndo(bool enabled) { (void)enabled; }
+    virtual EqualizerStatus equalizerStatus() const { return {}; }
     virtual void stop() = 0;
     virtual DrainResult drain(size_t maxChunks = 64) = 0;
     virtual double nowMilliseconds() const = 0;

@@ -11,6 +11,8 @@
         "src/device_input_capture_napi.cpp",
         "src/capture_channel_selection.cpp",
         "src/capture_channel_selection_napi.cpp",
+        "src/equalizer_apo.cpp",
+        "src/equalizer_apo_napi.cpp",
         "src/oscilloscope.cpp",
         "src/spectrum.cpp",
         "src/reference_analysis.cpp",
@@ -54,7 +56,8 @@
         }],
         ["OS=='win'", {
           "sources": [
-            "src/windows_capture.cpp"
+            "src/windows_capture.cpp",
+            "src/equalizer_apo_monitor.cpp"
           ],
           "defines": [
             "WIN32_LEAN_AND_MEAN",

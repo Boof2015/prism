@@ -1,3 +1,5 @@
+import type { CaptureEqualizerStatus } from './capture'
+
 export interface NativeCaptureSupport {
   available: boolean
   reason: string | null
@@ -48,6 +50,8 @@ export interface NativeCaptureDrainResult {
   chunks: NativeCapturedChunk[]
   overwriteCount: number
   queueDepth: number
+  /** Changes whenever getEqualizerStatus() has something new to report. */
+  equalizerRevision?: number
 }
 
 export interface NativeSystemCaptureAPI {
@@ -58,6 +62,8 @@ export interface NativeSystemCaptureAPI {
     routing?: NativeCaptureChannelRouting,
   ) => NativeCaptureStartResult
   setChannelRouting?: (left: number, right: number) => NativeCaptureChannelRouting
+  setEqualizerUndo?: (enabled: boolean) => void
+  getEqualizerStatus?: () => CaptureEqualizerStatus
   stop: () => void
   drain: (maxChunks?: number) => NativeCaptureDrainResult
   nowMilliseconds: () => number

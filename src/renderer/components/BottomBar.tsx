@@ -300,6 +300,8 @@ export default function BottomBar({ frameScheduler, visible, onClose, onHeightCh
     rollingCaptureFormat,
     rollingCaptureStatus,
     channelRoutingBySource,
+    equalizer,
+    undoEqualizer,
     clearCaptureNotice,
     selectSystemSource,
     selectDevice,
@@ -307,6 +309,7 @@ export default function BottomBar({ frameScheduler, visible, onClose, onHeightCh
     startCapture,
     setInputGain,
     setChannelRouting,
+    setUndoEqualizer,
     setRollingCaptureSeconds,
     setRollingCaptureFormat,
     revealRollingCaptureFolder,
@@ -720,6 +723,24 @@ export default function BottomBar({ frameScheduler, visible, onClose, onHeightCh
             defaultValue={0}
             onChange={setInputGain}
           />
+
+          {equalizer?.active ? (
+            <>
+              <SwitchField
+                label="Undo EQ"
+                checked={undoEqualizer}
+                onChange={setUndoEqualizer}
+                title="Equalizer APO applies your EQ before the audio reaches Prism. With Undo EQ on, Prism takes that EQ back out, so scopes and saved clips use the original audio. What you hear stays the same."
+              />
+              {undoEqualizer && equalizer.problems.length > 0 ? (
+                <StatusIndicator
+                  tone="waiting"
+                  label={equalizer.undone ? 'EQ partly undone' : 'EQ not undone'}
+                  title={equalizer.problems.join('\n')}
+                />
+              ) : null}
+            </>
+          ) : null}
 
           {captureMessage ? (
             <div className="bottom-bar__message">

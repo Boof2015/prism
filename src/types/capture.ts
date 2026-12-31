@@ -74,6 +74,16 @@ export function resolveNativeBackendKind(platform: string): NativeSystemCaptureB
   }
 }
 
+/** A system-wide equalizer found in the path of the captured output. */
+export interface CaptureEqualizerStatus {
+  /** It changes the audio of the captured output. */
+  active: boolean
+  /** Prism receives the audio from before the equalizer, apart from `problems`. */
+  undone: boolean
+  /** What could not be undone, in sentences for the interface. */
+  problems: string[]
+}
+
 export interface CaptureSourceDescriptor {
   id: string
   persistentId?: string
