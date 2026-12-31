@@ -188,6 +188,7 @@ Spectrum settings have General and Reference tabs. Matching requires at least on
 * Compatibility mode uses 256-color output at up to 60 FPS
 * Safe mode uses basic ANSI colors and caps rendering at 30 FPS
 * Supports live output-device switching
+* Undoes Equalizer APO on Windows, like the desktop app
 * Supports input trim before every analyzer
 * Includes pitch locking, vectorscope modes, calibrated VU reference levels, spectrogram reassignment modes, mono/stereo waveform views, and multiband analysis
 * Reads Prism .iro themes and has its own shareable profile/customization system

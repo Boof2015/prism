@@ -20,6 +20,7 @@ const std::vector<SettingDescriptor> kAppearanceSettings = {
 
 const std::vector<SettingDescriptor> kGeneralSettings = {
     {SettingId::InputTrim, "Input trim", "Applies gain before every analyzer."},
+    {SettingId::UndoEqualizer, "Undo equalizer", "On Windows, shows audio as it was before Equalizer APO."},
     {SettingId::RefreshRate, "Refresh rate", "120 FPS is experimental and depends heavily on the terminal."},
 };
 
@@ -401,6 +402,7 @@ bool operator==(const TuiSettings& left, const TuiSettings& right) {
         left.themeId == right.themeId &&
         left.terminalCompatibility == right.terminalCompatibility &&
         left.inputTrimDb == right.inputTrimDb &&
+        left.undoEqualizer == right.undoEqualizer &&
         left.refreshRate == right.refreshRate &&
         left.rackLayout == right.rackLayout &&
         left.spectrumPeakReadout == right.spectrumPeakReadout &&
@@ -518,6 +520,8 @@ std::string settingValue(const TuiSettings& settings, SettingId setting) {
         case SettingId::InputTrim:
             return (settings.inputTrimDb > 0.0f ? "+" : "") +
                 trimFloat(settings.inputTrimDb, 1) + " dB";
+        case SettingId::UndoEqualizer:
+            return boolValue(settings.undoEqualizer);
         case SettingId::RefreshRate:
             return std::to_string(settings.refreshRate) + " FPS" +
                 (settings.refreshRate == 120 ? " (experimental)" : "");
@@ -581,6 +585,7 @@ bool settingIsBoolean(SettingId setting) {
         setting == SettingId::OscilloscopePitchLock ||
         setting == SettingId::OscilloscopeFrequencyReadout ||
         setting == SettingId::VectorscopeGuides ||
+        setting == SettingId::UndoEqualizer ||
         setting == SettingId::WaveformMultiband;
 }
 
@@ -609,6 +614,9 @@ bool adjustSetting(TuiSettings& settings, SettingId setting, int direction) {
         }
         case SettingId::InputTrim:
             settings.inputTrimDb += direction > 0 ? 0.5f : -0.5f;
+            break;
+        case SettingId::UndoEqualizer:
+            settings.undoEqualizer = !settings.undoEqualizer;
             break;
         case SettingId::RefreshRate:
             if (direction > 0) {
@@ -751,6 +759,7 @@ bool resetSetting(TuiSettings& settings, SettingId setting) {
         case SettingId::Theme: settings.themeId = defaults.themeId; break;
         case SettingId::TerminalCompatibility: settings.terminalCompatibility = defaults.terminalCompatibility; break;
         case SettingId::InputTrim: settings.inputTrimDb = defaults.inputTrimDb; break;
+        case SettingId::UndoEqualizer: settings.undoEqualizer = defaults.undoEqualizer; break;
         case SettingId::RefreshRate: settings.refreshRate = defaults.refreshRate; break;
         case SettingId::SpectrumPeakReadout: settings.spectrumPeakReadout = defaults.spectrumPeakReadout; break;
         case SettingId::SpectrumTilt: settings.spectrumTiltDbPerOctave = defaults.spectrumTiltDbPerOctave; break;
@@ -822,6 +831,7 @@ TuiSettings parseSettingsText(const std::string& text,
         if (key == "theme_id") settings.themeId = value;
         else if (key == "terminal_mode") settings.terminalCompatibility = parseTerminalCompatibility(value, settings.terminalCompatibility);
         else if (key == "input_trim_db") settings.inputTrimDb = parseFloat(value, settings.inputTrimDb);
+        else if (key == "undo_equalizer") settings.undoEqualizer = parseBool(value, settings.undoEqualizer);
         else if (key == "refresh_rate") settings.refreshRate = parseInt(value, settings.refreshRate);
         else if (key == "rack_layout") settings.rackLayout = parseRackLayout(value, settings.rackLayout);
         else if (key == "waterfall_history") settings.waterfallHistorySeconds = parseInt(value, settings.waterfallHistorySeconds);
@@ -868,6 +878,7 @@ std::string serializeSettingsText(const TuiSettings& rawSettings,
     if (includeRefreshRate) {
         output << "terminal_mode="
                << serializeTerminalCompatibility(settings.terminalCompatibility) << '\n'
+               << "undo_equalizer=" << (settings.undoEqualizer ? "true" : "false") << '\n'
                << "refresh_rate=" << settings.refreshRate << '\n';
     }
     output << "input_trim_db=" << settings.inputTrimDb << '\n'

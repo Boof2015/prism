@@ -1,6 +1,7 @@
 #include "cli.h"
 #include "system_audio_capture.h"
 #include "tui_runtime.h"
+#include "tui_settings.h"
 
 #include <exception>
 #include <iostream>
@@ -59,6 +60,7 @@ int run(const std::vector<std::string>& arguments) {
     }
 
     const auto outputDevices = capture->listOutputDevices();
+    capture->setEqualizerUndo(Prism::Tui::loadSettings(Prism::Tui::defaultSettingsPath()).undoEqualizer);
     Prism::Capture::StartResult started;
     std::string errorMessage;
     if (!capture->start(parsed.options.deviceId, &started, &errorMessage)) {

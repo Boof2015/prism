@@ -28,6 +28,7 @@ enum class SettingId {
     Theme,
     TerminalCompatibility,
     InputTrim,
+    UndoEqualizer,
     RefreshRate,
     SpectrumPeakReadout,
     SpectrumTilt,
@@ -92,6 +93,7 @@ struct TuiSettings {
     TerminalCompatibilityMode terminalCompatibility =
         TerminalCompatibilityMode::Modern;
     float inputTrimDb = 0.0f;
+    bool undoEqualizer = true;
     int refreshRate = 60;
     RackLayout rackLayout = defaultRackLayout();
     bool spectrumPeakReadout = true;
