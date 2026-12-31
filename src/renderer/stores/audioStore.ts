@@ -11,6 +11,7 @@ import type {
   CaptureBackendKind,
   CaptureBackendSupport,
   CaptureChannelRouting,
+  CaptureEqualizerStatus,
   CaptureMode,
   CaptureSourceDescriptor,
   CaptureStatus,
@@ -38,6 +39,7 @@ export interface PersistedAudioState {
   rollingCaptureSeconds: RollingCaptureDurationSeconds | null
   rollingCaptureFormat: AudioClipFormat
   channelRoutingBySource: Record<string, CaptureChannelRouting>
+  undoEqualizer: boolean
 }
 
 interface RefreshSourceOptions {
@@ -71,12 +73,16 @@ interface AudioState {
   channelRoutingBySource: Record<string, CaptureChannelRouting>
   activeSourceId: string | null
   activeSourceLabel: string | null
+  /** The equalizer in the path of the captured output, if the backend can tell. */
+  equalizer: CaptureEqualizerStatus | null
+  undoEqualizer: boolean
   inputGainDb: number
   rollingCaptureSeconds: RollingCaptureDurationSeconds | null
   rollingCaptureFormat: AudioClipFormat
   rollingCaptureStatus: RollingCaptureStatus
   setInputGain: (db: number) => void
   setChannelRouting: (routing: CaptureChannelRouting) => void
+  setUndoEqualizer: (enabled: boolean) => void
   setRollingCaptureSeconds: (duration: RollingCaptureDurationSeconds | null) => void
   setRollingCaptureFormat: (format: AudioClipFormat) => void
   startRollingClipDrag: () => boolean
@@ -112,6 +118,7 @@ function applyCaptureStatus(status: CaptureManagerStatus): Partial<AudioState> {
     isCapturing: status.isCapturing,
     activeSourceId: status.activeSourceId,
     activeSourceLabel: status.activeSourceLabel,
+    equalizer: status.equalizer,
   }
 }
 
@@ -308,6 +315,7 @@ export function normalizeAudioPreferences(raw: unknown): PersistedAudioState {
     rollingCaptureSeconds: normalizeRollingCaptureSeconds(parsed.rollingCaptureSeconds),
     rollingCaptureFormat: isAudioClipFormat(parsed.rollingCaptureFormat) ? parsed.rollingCaptureFormat : 'pcm16',
     channelRoutingBySource: normalizeChannelRoutingMap(parsed.channelRoutingBySource),
+    undoEqualizer: parsed.undoEqualizer !== false,
   }
 }
 
@@ -320,6 +328,7 @@ function buildAudioPreferences(
   selectedDawSourceId: string | null,
   channelRoutingBySource: Record<string, CaptureChannelRouting>,
   rollingCaptureFormat: AudioClipFormat,
+  undoEqualizer = useAudioStore.getState().undoEqualizer,
 ): PersistedAudioState {
   return normalizeAudioPreferences({
     inputGainDb,
@@ -330,6 +339,7 @@ function buildAudioPreferences(
     rollingCaptureSeconds,
     rollingCaptureFormat,
     channelRoutingBySource,
+    undoEqualizer,
   })
 }
 
@@ -362,6 +372,7 @@ function persistAudioPreferences(preferences: PersistedAudioState, storage = get
 
 const storedPreferences = loadAudioPreferences()
 audioCapture.setInputGain(storedPreferences.inputGainDb)
+audioCapture.setUndoEqualizer(storedPreferences.undoEqualizer)
 audioCapture.setSelectedSystemSourceId(storedPreferences.selectedSystemSourceId)
 audioCapture.setSelectedDeviceId(storedPreferences.selectedDeviceId)
 audioCapture.setSelectedDawSourceId(storedPreferences.selectedDawSourceId)
@@ -390,6 +401,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   channelRoutingBySource: storedPreferences.channelRoutingBySource,
   activeSourceId: null,
   activeSourceLabel: null,
+  equalizer: null,
+  undoEqualizer: storedPreferences.undoEqualizer,
   inputGainDb: storedPreferences.inputGainDb,
   rollingCaptureSeconds: storedPreferences.rollingCaptureSeconds,
   rollingCaptureFormat: storedPreferences.rollingCaptureFormat,
@@ -449,6 +462,24 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       channelRoutingBySource: nextRoutingBySource,
       activeChannelRouting,
     })
+  },
+
+  setUndoEqualizer: (enabled) => {
+    const currentState = get()
+    if (currentState.undoEqualizer === enabled) return
+    persistAudioPreferences(buildAudioPreferences(
+      currentState.inputGainDb,
+      currentState.captureMode,
+      currentState.selectedSystemSourceId,
+      currentState.selectedDeviceId,
+      currentState.rollingCaptureSeconds,
+      currentState.selectedDawSourceId,
+      currentState.channelRoutingBySource,
+      currentState.rollingCaptureFormat,
+      enabled,
+    ))
+    audioCapture.setUndoEqualizer(enabled)
+    set({ undoEqualizer: enabled })
   },
 
   setRollingCaptureSeconds: (duration) => {

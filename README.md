@@ -209,6 +209,8 @@ Prism can capture system output directly through CoreAudio on macOS, WASAPI on W
 
 No virtual audio cable is required for normal system capture.
 
+On Windows, Prism recognizes Equalizer APO on the captured output and shows the audio as it was before headphone or room correction. Turn off Undo EQ under Settings → Audio to see the corrected signal instead. See [what can be undone](docs/equalizer-apo.md).
+
 The default rack measured [around 7 ms median capture-to-render latency](docs/latency.md) on an M5 Pro at 120 FPS.
 
 The main rack and scope popouts can use solid, blurred, or clear backgrounds, making Prism usable as a normal desktop application or as a set of unobtrusive overlays.

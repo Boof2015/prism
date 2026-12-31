@@ -20,6 +20,7 @@ import type {
   CaptureBackendSupport,
   CaptureBackendSupportEntry,
   CaptureChannelRouting,
+  CaptureEqualizerStatus,
   CaptureMode,
   CaptureSourceDescriptor,
 } from '../../types/capture'
@@ -67,6 +68,7 @@ interface CaptureBackendStatus {
   activeSourceId: string | null
   activeSourceLabel: string | null
   waiting?: boolean
+  equalizer?: CaptureEqualizerStatus | null
 }
 
 interface CaptureBackendStartRequest {
@@ -74,6 +76,7 @@ interface CaptureBackendStartRequest {
   persistentSourceId?: string
   forceRestart?: boolean
   channelRouting?: CaptureChannelRouting
+  undoEqualizer?: boolean
 }
 
 interface CaptureBackend {
@@ -84,6 +87,9 @@ interface CaptureBackend {
   subscribe(listener: (chunk: CaptureChunk) => void): () => void
   getStatus(): CaptureBackendStatus
   setChannelRouting(routing: CaptureChannelRouting): CaptureChannelRouting
+  setUndoEqualizer?(enabled: boolean): void
+  /** Reports status changes that happen while capturing. */
+  subscribeStatus?(listener: () => void): () => void
 }
 
 const NATIVE_BACKLOG_CATCH_UP_CHUNK_THRESHOLD = 4
@@ -187,6 +193,7 @@ export interface CaptureManagerStatus {
   activeSourceId: string | null
   activeSourceLabel: string | null
   waiting: boolean
+  equalizer: CaptureEqualizerStatus | null
 }
 
 type StatusListener = (status: CaptureManagerStatus) => void
@@ -443,6 +450,8 @@ interface NativePolledCaptureModule {
   getSupport: () => { available: boolean; reason: string | null }
   start: (deviceId?: string, routing?: CaptureChannelRouting) => NativeCaptureStartResult
   setChannelRouting?: (left: number, right: number) => CaptureChannelRouting
+  setEqualizerUndo?: (enabled: boolean) => void
+  getEqualizerStatus?: () => CaptureEqualizerStatus
   stop: () => void
   drain: (maxChunks?: number) => NativeCaptureDrainResult
   nowMilliseconds: () => number
@@ -452,6 +461,9 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
   abstract readonly kind: CaptureBackendKind
 
   private readonly chunkListeners = new Set<(chunk: CaptureChunk) => void>()
+  private readonly statusListeners = new Set<() => void>()
+  private equalizer: CaptureEqualizerStatus | null = null
+  private equalizerRevision: number | undefined
   private pollTimer: number | null = null
   private active = false
   private sampleRate = 48000
@@ -477,6 +489,8 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
     if (!support.available) {
       throw new Error(support.reason ?? `${this.getBackendLabel()} capture is unavailable.`)
     }
+
+    if (request?.undoEqualizer !== undefined) nativeCapture.setEqualizerUndo?.(request.undoEqualizer)
 
     const nativeNow = nativeCapture.nowMilliseconds()
     this.performanceOffsetMilliseconds = performance.now() - nativeNow
@@ -517,6 +531,8 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
     this.active = false
     this.activeSourceId = null
     this.activeSourceLabel = null
+    this.equalizer = null
+    this.equalizerRevision = undefined
   }
 
   async listSources(): Promise<CaptureSourceDescriptor[]> {
@@ -550,12 +566,24 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
     }
   }
 
+  subscribeStatus(listener: () => void): () => void {
+    this.statusListeners.add(listener)
+    return () => {
+      this.statusListeners.delete(listener)
+    }
+  }
+
+  setUndoEqualizer(enabled: boolean): void {
+    this.getNativeCaptureModule()?.setEqualizerUndo?.(enabled)
+  }
+
   getStatus(): CaptureBackendStatus {
     return {
       kind: this.kind,
       active: this.active,
       available: this.supportEntry.available,
       reason: this.supportReason,
+      equalizer: this.equalizer,
       sampleRate: this.sampleRate,
       channelCount: this.channelCount,
       sourceChannelCount: this.sourceChannelCount,
@@ -592,6 +620,7 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
         chunkCount = result?.chunks.length ?? 0
         queueDepth = result?.queueDepth ?? 0
         if (result) {
+          this.refreshEqualizer(result.equalizerRevision)
           const deliveredChunks = selectNativeChunksForDelivery(
             result,
             this.shouldTrimBacklogForLiveCapture(),
@@ -622,6 +651,13 @@ export abstract class NativePolledCaptureBackend implements CaptureBackend {
     }
 
     this.pollTimer = window.setTimeout(poll, 0)
+  }
+
+  private refreshEqualizer(revision: number | undefined): void {
+    if (revision === this.equalizerRevision) return
+    this.equalizerRevision = revision
+    this.equalizer = this.getNativeCaptureModule()?.getEqualizerStatus?.() ?? null
+    for (const listener of this.statusListeners) listener()
   }
 
   private stopPolling(): void {
@@ -945,6 +981,7 @@ class AudioCapture {
   private selectedDawConnectionId: string | null = null
   private captureMode: CaptureMode = 'system'
   private selectedChannelRouting: CaptureChannelRouting = createDefaultCaptureChannelRouting(2)
+  private undoEqualizer = true
   private sessionId: number | null = null
   private readonly channelActivity = new ChannelActivity()
   private inputGainDb = 0
@@ -1046,6 +1083,7 @@ class AudioCapture {
       persistentSourceId: this.captureMode === 'daw' ? this.selectedDawSourceId ?? undefined : undefined,
       forceRestart: this.captureMode === 'device' && options.forceDeviceRestart === true,
       channelRouting: options.channelRouting ?? this.selectedChannelRouting,
+      undoEqualizer: this.undoEqualizer,
     })
     this.activeBackend = requestedBackend
 
@@ -1162,6 +1200,12 @@ class AudioCapture {
     return this.selectedChannelRouting
   }
 
+  /** Whether scopes show system audio from before a system-wide equalizer such as Equalizer APO. */
+  setUndoEqualizer(enabled: boolean): void {
+    this.undoEqualizer = enabled
+    this.activeBackend?.setUndoEqualizer?.(enabled)
+  }
+
   getSampleRate(): number {
     return this.activeBackend?.getStatus().sampleRate ?? 48000
   }
@@ -1187,6 +1231,7 @@ class AudioCapture {
       activeSourceId: isCapturing ? backendStatus?.activeSourceId ?? null : null,
       activeSourceLabel: isCapturing ? backendStatus?.activeSourceLabel ?? null : null,
       waiting: Boolean(backendStatus?.waiting),
+      equalizer: isCapturing ? backendStatus?.equalizer ?? null : null,
     }
   }
 
@@ -1273,7 +1318,12 @@ class AudioCapture {
   private bindNativeBackend(backend: CaptureBackend): void {
     this.nativeBackendUnsubscribe?.()
     this.nativeBackend = backend
-    this.nativeBackendUnsubscribe = backend.subscribe((chunk) => this.handleChunk(backend.kind, chunk))
+    const unsubscribeChunks = backend.subscribe((chunk) => this.handleChunk(backend.kind, chunk))
+    const unsubscribeStatus = backend.subscribeStatus?.(() => this.emitStatus())
+    this.nativeBackendUnsubscribe = () => {
+      unsubscribeChunks()
+      unsubscribeStatus?.()
+    }
   }
 
   private async stopActiveCapture(): Promise<void> {

@@ -42,6 +42,7 @@ function audioPreferences(overrides: Partial<PersistedAudioState> = {}): Persist
     rollingCaptureSeconds: null,
     rollingCaptureFormat: 'pcm16',
     channelRoutingBySource: {},
+    undoEqualizer: true,
     ...overrides,
   }
 }
@@ -759,6 +760,31 @@ test('audio store persists normalized trim values and forwards them to audioCapt
     audioCapture.setInputGain = originalSetInputGain
     fakeStorage.restore()
     resetStores()
+  }
+})
+
+test('undoing the equalizer is on by default, persists, and survives other preference changes', () => {
+  assert.equal(normalizeAudioPreferences(null).undoEqualizer, true)
+  assert.equal(normalizeAudioPreferences({ inputGainDb: 1 }).undoEqualizer, true)
+  assert.equal(normalizeAudioPreferences({ undoEqualizer: false }).undoEqualizer, false)
+
+  const storage = installFakeLocalStorage()
+  const originalSetUndoEqualizer = audioCapture.setUndoEqualizer
+  const forwarded: boolean[] = []
+  audioCapture.setUndoEqualizer = (enabled) => { forwarded.push(enabled) }
+  try {
+    useAudioStore.setState({ ...initialAudioState, undoEqualizer: true }, true)
+    useAudioStore.getState().setUndoEqualizer(true)
+    assert.equal(storage.getSetCount(), 0)
+    useAudioStore.getState().setUndoEqualizer(false)
+    useAudioStore.getState().setRollingCaptureFormat('float32')
+    assert.deepEqual(forwarded, [false])
+    assert.equal(useAudioStore.getState().undoEqualizer, false)
+    assert.equal(storage.getItem('prism:audio'), storedAudioPreferences({ undoEqualizer: false, rollingCaptureFormat: 'float32' }))
+  } finally {
+    audioCapture.setUndoEqualizer = originalSetUndoEqualizer
+    useAudioStore.setState(initialAudioState, true)
+    storage.restore()
   }
 })
 
