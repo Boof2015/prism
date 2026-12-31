@@ -78,7 +78,10 @@ if(APPLE)
         "-framework CoreAudio"
         "-framework AudioToolbox")
 elseif(WIN32)
-    target_sources(prism_system_capture PRIVATE ${PRISM_NATIVE_DIR}/windows_capture.cpp)
+    target_sources(prism_system_capture PRIVATE
+        ${PRISM_NATIVE_DIR}/windows_capture.cpp
+        ${PRISM_NATIVE_DIR}/equalizer_apo.cpp
+        ${PRISM_NATIVE_DIR}/equalizer_apo_monitor.cpp)
     target_compile_definitions(prism_system_capture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(prism_system_capture PRIVATE ole32 avrt uuid ksuser)
 else()

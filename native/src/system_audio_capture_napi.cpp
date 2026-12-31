@@ -96,6 +96,7 @@ Napi::Object drainToNapi(Napi::Env env, Prism::Capture::DrainResult&& drained) {
     result.Set("chunks", chunks);
     result.Set("overwriteCount", Napi::Number::New(env, static_cast<double>(drained.overwriteCount)));
     result.Set("queueDepth", Napi::Number::New(env, static_cast<double>(drained.queueDepth)));
+    result.Set("equalizerRevision", Napi::Number::New(env, static_cast<double>(drained.equalizerRevision)));
     return result;
 }
 
@@ -192,6 +193,29 @@ Napi::Value Drain(const Napi::CallbackInfo& info) {
     return drainToNapi(info.Env(), activeCapture()->drain(maxChunks));
 }
 
+Napi::Value SetEqualizerUndo(const Napi::CallbackInfo& info) {
+    if (info.Length() < 1 || !info[0].IsBoolean()) {
+        Napi::TypeError::New(info.Env(), "Expected a boolean.").ThrowAsJavaScriptException();
+        return info.Env().Undefined();
+    }
+    activeCapture()->setEqualizerUndo(info[0].As<Napi::Boolean>().Value());
+    return info.Env().Undefined();
+}
+
+Napi::Value GetEqualizerStatus(const Napi::CallbackInfo& info) {
+    const Napi::Env env = info.Env();
+    const auto status = activeCapture()->equalizerStatus();
+    Napi::Array problems = Napi::Array::New(env, status.problems.size());
+    for (size_t index = 0; index < status.problems.size(); ++index) {
+        problems.Set(static_cast<uint32_t>(index), Napi::String::New(env, status.problems[index]));
+    }
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("active", Napi::Boolean::New(env, status.active));
+    result.Set("undone", Napi::Boolean::New(env, status.undone));
+    result.Set("problems", problems);
+    return result;
+}
+
 Napi::Value NowMilliseconds(const Napi::CallbackInfo& info) {
     return Napi::Number::New(info.Env(), activeCapture()->nowMilliseconds());
 }
@@ -205,6 +229,8 @@ void RegisterCaptureObject(Napi::Env env, Napi::Object exports, const char* expo
     capture.Set("drain", Napi::Function::New(env, Drain));
     capture.Set("nowMilliseconds", Napi::Function::New(env, NowMilliseconds));
     capture.Set("setChannelRouting", Napi::Function::New(env, SetChannelRouting));
+    capture.Set("setEqualizerUndo", Napi::Function::New(env, SetEqualizerUndo));
+    capture.Set("getEqualizerStatus", Napi::Function::New(env, GetEqualizerStatus));
     exports.Set(exportName, capture);
 }
 

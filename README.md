@@ -152,6 +152,7 @@ Spectrum settings have General and Reference tabs. Matching requires at least on
 
 * Native CoreAudio system-output capture on macOS using Audio Hardware Taps
 * Native WASAPI loopback capture on Windows
+* Undoes [Equalizer APO](docs/equalizer-apo.md) on Windows: Prism reads its configuration, follows edits live, and filters the recording back to the audio before the equalizer, without added latency
 * Native PulseAudio monitor-source capture on Linux
 * Linux capture handles U8, 16-bit, 24-bit, 32-bit integer, and 32-bit floating-point PulseAudio formats before normalizing them for analysis
 * Microphone and interface inputs use a separate low-latency AudioWorklet capture path
