@@ -5061,7 +5061,7 @@ test('BottomBar theme section renders compact credit metadata and opens valid li
 
 test('BottomBar groups global settings into tabs without resizing the window between them', async () => {
   const componentSource = await readFile(join(process.cwd(), 'src', 'renderer', 'components', 'BottomBar.tsx'), 'utf8')
-  const stylesSource = await readFile(join(process.cwd(), 'src', 'renderer', 'styles', 'globals.css'), 'utf8')
+  const stylesSource = (await readFile(join(process.cwd(), 'src', 'renderer', 'styles', 'globals.css'), 'utf8')).replace(/\r\n/g, '\n')
   const panel = (tab: string): string | undefined => componentSource.match(
     new RegExp(`<section \\{\\.\\.\\.panelProps\\('${tab}'\\)\\}>([\\s\\S]*?)</section>`),
   )?.[1]
